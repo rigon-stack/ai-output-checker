@@ -1,21 +1,11 @@
 import express, { type ErrorRequestHandler, type Response } from "express";
 import { checkText, ModelError, ModelUnavailableError, UnusableReplyError } from "./checker.js";
 import { checkDb, pool } from "./db.js";
+import { MAX_BODY_SIZE, validateCheckRequest } from "./limits.js";
 
 export const app = express();
-app.use(express.json({ limit: "1mb" }));
-
-type CheckRequest = { text: string; rules: string[] };
-
-function isCheckRequest(body: unknown): body is CheckRequest {
-  if (typeof body !== "object" || body === null) return false;
-  const { text, rules } = body as Record<string, unknown>;
-  return (
-    typeof text === "string" &&
-    Array.isArray(rules) &&
-    rules.every((rule) => typeof rule === "string")
-  );
-}
+// A body over the limit or with broken JSON never reaches a route; the error handler turns it into JSON.
+app.use(express.json({ limit: MAX_BODY_SIZE }));
 
 // Saves an unusable model reply for later inspection. Never throws: a failed insert is only logged,
 // so the model call can carry on (retry or fail) as if nothing happened.
@@ -73,13 +63,16 @@ function sendDailyLimitReached(res: Response, limit: number): void {
 }
 
 app.post("/check", async (req, res) => {
-  if (!isCheckRequest(req.body)) {
-    res.status(400).json({ error: "Body must be { text: string, rules: string[] }" });
+  // Validation runs first: a rejected request never touches the database, the daily limit or the model.
+  const validation = validateCheckRequest(req.body);
+  if (!validation.ok) {
+    const { status, error, message } = validation.error;
+    res.status(status).json({ error, message });
     return;
   }
   // Express 5 forwards a rejected promise to the error handler below,
   // so a failed model call or a failed insert never reaches res.json.
-  const { text, rules } = req.body;
+  const { text, rules } = validation.value;
 
   // Daily limit: checked before the model is called. A failing count query rejects and becomes a 500.
   const limit = dailyCheckLimit();
@@ -149,7 +142,16 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
     res.status(502).json({ error: "The checking model failed or returned an unusable reply" });
     return;
   }
-  // Errors from express.json() (malformed JSON, body too large) carry a 4xx status and a safe message.
+  // Errors from express.json(): a body over the size limit, or one that isn't valid JSON.
+  if (err?.type === "entity.too.large") {
+    res.status(413).json({ error: "input_too_large", message: `body must be at most ${MAX_BODY_SIZE}` });
+    return;
+  }
+  if (err?.type === "entity.parse.failed") {
+    res.status(400).json({ error: "invalid_input", message: "body must be a valid JSON object" });
+    return;
+  }
+  // Other express.json() errors (e.g. an unsupported charset) carry a 4xx status and a safe message.
   const status = typeof err?.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
   if (status === 500) console.error("Unhandled error:", err);
   res.status(status).json({ error: status === 500 ? "Internal server error" : err.message });

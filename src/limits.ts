@@ -15,6 +15,11 @@ export type ValidationError = { status: 400 | 413; error: "invalid_input" | "inp
 const invalid = (message: string): ValidationError => ({ status: 400, error: "invalid_input", message });
 const tooLarge = (message: string): ValidationError => ({ status: 413, error: "input_too_large", message });
 
+// Postgres can't store these, so they are rejected here. With the u flag a surrogate pair counts as one
+// code point, so \p{Surrogate} only matches an unpaired one.
+const UNSTORABLE = /[\0\p{Surrogate}]/u;
+const unstorable = (field: string) => invalid(`${field} must not contain \\u0000 or unpaired surrogate characters`);
+
 // Counts characters as Unicode code points, so an emoji is one character, not two UTF-16 units.
 function charCount(value: string): number {
   let count = 0;
@@ -32,6 +37,7 @@ export function validateCheckRequest(body: unknown): { ok: true; value: CheckReq
   if (text === undefined) return { ok: false, error: invalid("text is required") };
   if (typeof text !== "string") return { ok: false, error: invalid("text must be a string") };
   if (text.trim() === "") return { ok: false, error: invalid("text must not be empty") };
+  if (UNSTORABLE.test(text)) return { ok: false, error: unstorable("text") };
 
   if (rules === undefined) return { ok: false, error: invalid("rules is required") };
   if (!Array.isArray(rules)) return { ok: false, error: invalid("rules must be an array of strings") };
@@ -39,6 +45,7 @@ export function validateCheckRequest(body: unknown): { ok: true; value: CheckReq
   for (const [i, rule] of rules.entries()) {
     if (typeof rule !== "string") return { ok: false, error: invalid(`rules[${i}] must be a string`) };
     if (rule.trim() === "") return { ok: false, error: invalid(`rules[${i}] must not be empty`) };
+    if (UNSTORABLE.test(rule)) return { ok: false, error: unstorable(`rules[${i}]`) };
   }
 
   if (charCount(text) > MAX_TEXT_CHARS) {

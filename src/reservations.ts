@@ -1,0 +1,67 @@
+import type pg from "pg";
+import { pool } from "./db.js";
+import type { ApiKey } from "./keys.js";
+
+// The total limit covers all keys together; the key limit covers one person.
+export type ReachedLimit = { error: "daily_limit_reached" | "key_daily_limit_reached"; limit: number };
+
+export type Reservation = { ok: true; checkId: string } | { ok: false; reached: ReachedLimit };
+
+// Any fixed number, as long as every app instance uses the same one.
+const LIMIT_LOCK_ID = 727_001;
+
+const TODAY = "checks.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
+
+// Read on every request so the limit can be changed without a restart (and in tests).
+function dailyCheckLimit(): number {
+  const limit = Number(process.env.DAILY_CHECK_LIMIT);
+  return process.env.DAILY_CHECK_LIMIT?.trim() && Number.isFinite(limit) && limit >= 0 ? limit : 50;
+}
+
+// The limit that stops another model call, or null. If both are reached, the total one is reported.
+// Counts every row made today (UTC), whatever its status. The person's count goes by name across all
+// their keys, so rotating a key doesn't reset it.
+async function reachedLimit(client: pg.PoolClient, apiKey: ApiKey): Promise<ReachedLimit | null> {
+  const total = dailyCheckLimit();
+  const all = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM checks WHERE ${TODAY}`);
+  if (all.rows[0]!.count >= total) return { error: "daily_limit_reached", limit: total };
+
+  const own = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM checks JOIN api_keys ON api_keys.id = checks.api_key_id
+     WHERE api_keys.name = $1 AND ${TODAY}`,
+    [apiKey.name],
+  );
+  if (own.rows[0]!.count >= apiKey.dailyLimit) return { error: "key_daily_limit_reached", limit: apiKey.dailyLimit };
+  return null;
+}
+
+// Takes one check from both limits by saving a pending row, or says which limit is reached.
+// Call it before every model call. The advisory lock lives in Postgres, so it makes count-then-insert
+// one step across all app instances. It is released at commit, before the model is called.
+export async function reserveCheck(apiKey: ApiKey, text: string, rules: string[]): Promise<Reservation> {
+  const client = await pool.connect();
+  let broken: Error | undefined;
+  try {
+    // READ COMMITTED, so the counts see rows committed while this transaction waited for the lock.
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [LIMIT_LOCK_ID]);
+    const reached = await reachedLimit(client, apiKey);
+    if (reached) {
+      await client.query("ROLLBACK");
+      return { ok: false, reached };
+    }
+    const { rows } = await client.query<{ id: string }>(
+      "INSERT INTO checks (text, rules, status, api_key_id) VALUES ($1, $2, 'pending', $3) RETURNING id",
+      // JSON.stringify because pg would otherwise send JS arrays as Postgres arrays, not JSONB.
+      [text, JSON.stringify(rules), apiKey.id],
+    );
+    await client.query("COMMIT");
+    return { ok: true, checkId: rows[0]!.id };
+  } catch (err) {
+    // A connection that can't roll back is thrown away rather than returned to the pool with the lock.
+    await client.query("ROLLBACK").catch((rollbackErr: Error) => (broken = rollbackErr));
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}

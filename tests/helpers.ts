@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { mock } from "node:test";
+import type pg from "pg";
 import { pool } from "../src/db.js";
 import { createKey } from "../src/keys.js";
 
@@ -26,4 +28,17 @@ export async function createTestKey(dailyLimit = 1_000_000): Promise<TestKey> {
 export async function removeTestKeys(): Promise<void> {
   await pool.query("DELETE FROM checks WHERE api_key_id IN (SELECT id FROM api_keys WHERE name = ANY($1))", [names]);
   await pool.query("DELETE FROM api_keys WHERE name = ANY($1)", [names]);
+}
+
+// Puts `handler` in front of every query of a reservation; run() sends the query to the real database.
+// pool.query() also goes through pool.connect(), with a callback, and is left alone.
+export function mockReservationQueries(handler: (sql: string, run: () => Promise<unknown>) => Promise<unknown>) {
+  const realConnect = pool.connect.bind(pool);
+  mock.method(pool, "connect", (callback?: Parameters<typeof realConnect>[0]) => {
+    if (callback) return realConnect(callback);
+    return realConnect().then((client: pg.PoolClient) => ({
+      query: (sql: string, params?: unknown[]) => handler(sql, () => client.query(sql, params)),
+      release: (err?: Error) => client.release(err),
+    }));
+  });
 }

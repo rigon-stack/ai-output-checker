@@ -4,6 +4,7 @@ import { checkText, ModelError, ModelUnavailableError, UnusableReplyError } from
 import { checkDb, pool } from "./db.js";
 import type { ApiKey } from "./keys.js";
 import { MAX_BODY_SIZE, validateCheckRequest } from "./limits.js";
+import { reserveCheck, type ReachedLimit } from "./reservations.js";
 
 export const app = express();
 // Used on the route, after the API key check, so nothing is parsed for a caller without a key.
@@ -23,28 +24,15 @@ async function quarantine(text: string, rules: string[], err: UnusableReplyError
   }
 }
 
-// Saves a failed request to OpenRouter so it counts toward the daily limit. Never throws: a failed insert is only logged,
-// so the model call can carry on (retry or fail) as if nothing happened.
-async function recordFailedCheck(text: string, rules: string[], apiKeyId: string): Promise<void> {
+// Marks a reserved check as failed. Never throws: if the update fails it is only logged and the row stays
+// pending, which still counts toward the limits, so the model call can carry on (retry or fail).
+async function markFailed(checkId: string): Promise<void> {
   try {
-    await pool.query("INSERT INTO checks (text, rules, status, api_key_id) VALUES ($1, $2, 'failed', $3)", [
-      text,
-      JSON.stringify(rules),
-      apiKeyId,
-    ]);
-  } catch (insertErr) {
-    console.error("Failed to record failed check:", insertErr);
+    await pool.query("UPDATE checks SET status = 'failed' WHERE id = $1", [checkId]);
+  } catch (updateErr) {
+    console.error("Failed to record failed check:", updateErr);
   }
 }
-
-// Read on every request so the limit can be changed without a restart (and in tests).
-function dailyCheckLimit(): number {
-  const limit = Number(process.env.DAILY_CHECK_LIMIT);
-  return process.env.DAILY_CHECK_LIMIT?.trim() && Number.isFinite(limit) && limit >= 0 ? limit : 50;
-}
-
-// The total limit covers all keys together; the key limit covers one person.
-type ReachedLimit = { error: "daily_limit_reached" | "key_daily_limit_reached"; limit: number };
 
 // Thrown when a daily limit is reached before a retry; the error handler answers it like the normal limit.
 class DailyLimitReachedError extends Error {
@@ -52,34 +40,6 @@ class DailyLimitReachedError extends Error {
   constructor(readonly reached: ReachedLimit) {
     super(`Daily check limit of ${reached.limit} reached (${reached.error})`);
   }
-}
-
-const TODAY = "checks.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
-
-// Number of checks made today (UTC), failed ones included. A failing query rejects and becomes a 500.
-async function checksToday(): Promise<number> {
-  const { rows } = await pool.query<{ count: number }>(`SELECT count(*)::int AS count FROM checks WHERE ${TODAY}`);
-  return rows[0]!.count;
-}
-
-// The same for one person: counted by name across all their keys, so rotating a key doesn't reset it.
-async function checksTodayFor(name: string): Promise<number> {
-  const { rows } = await pool.query<{ count: number }>(
-    `SELECT count(*)::int AS count FROM checks JOIN api_keys ON api_keys.id = checks.api_key_id
-     WHERE api_keys.name = $1 AND ${TODAY}`,
-    [name],
-  );
-  return rows[0]!.count;
-}
-
-// The limit that stops another model call, or null. If both are reached, the total one is reported.
-async function reachedLimit(apiKey: ApiKey): Promise<ReachedLimit | null> {
-  const total = dailyCheckLimit();
-  if ((await checksToday()) >= total) return { error: "daily_limit_reached", limit: total };
-  if ((await checksTodayFor(apiKey.name)) >= apiKey.dailyLimit) {
-    return { error: "key_daily_limit_reached", limit: apiKey.dailyLimit };
-  }
-  return null;
 }
 
 // 429 with Retry-After pointing at the next UTC midnight, when the counts start again.
@@ -102,36 +62,40 @@ app.post("/check", requireApiKey, parseJson, async (req, res) => {
     return;
   }
   // Express 5 forwards a rejected promise to the error handler below,
-  // so a failed model call or a failed insert never reaches res.json.
+  // so a failed model call or a failed database write never reaches res.json.
   const { text, rules } = validation.value;
 
-  // Daily limits: checked before the model is called. A failing count query rejects and becomes a 500.
-  const reached = await reachedLimit(apiKey);
-  if (reached) {
-    sendDailyLimitReached(res, reached);
+  // Daily limits: a pending row is saved before the model is called. A failing reservation becomes a 500.
+  const reservation = await reserveCheck(apiKey, text, rules);
+  if (!reservation.ok) {
+    sendDailyLimitReached(res, reservation.reached);
     return;
   }
+  // The row for the model call in progress; a retry gets its own.
+  let checkId = reservation.checkId;
 
   // Runs after every failed request to OpenRouter, so a retry is counted and quarantined like the first try.
   const outcome = await checkText(text, rules, {
     onFailedAttempt: async (err) => {
       // Only replies the model actually sent go to quarantine; timeouts and network errors have nothing to keep.
       if (err instanceof UnusableReplyError) await quarantine(text, rules, err);
-      // Every request we sent uses up one check from the daily limit, so a failed one gets a row too.
-      await recordFailedCheck(text, rules, apiKey.id);
+      await markFailed(checkId);
     },
-    // A retry is another request against the limits, and the failed try above already used one, so check again.
+    // A retry is another request against the limits, so it needs its own reservation.
     beforeRetry: async () => {
-      const reached = await reachedLimit(apiKey);
-      if (reached) throw new DailyLimitReachedError(reached);
+      const retry = await reserveCheck(apiKey, text, rules);
+      if (!retry.ok) throw new DailyLimitReachedError(retry.reached);
+      checkId = retry.checkId;
     },
   });
   const { result, reasons, model } = outcome;
-  // JSON.stringify because pg would otherwise send JS arrays as Postgres arrays, not JSONB.
-  await pool.query(
-    "INSERT INTO checks (text, rules, result, reasons, model, api_key_id) VALUES ($1, $2, $3, $4, $5, $6)",
-    [text, JSON.stringify(rules), result, JSON.stringify(reasons), model, apiKey.id],
-  );
+  // A failing update rejects and becomes a 500; the row stays pending and still counts.
+  await pool.query("UPDATE checks SET status = 'ok', result = $2, reasons = $3, model = $4 WHERE id = $1", [
+    checkId,
+    result,
+    JSON.stringify(reasons),
+    model,
+  ]);
   res.json({ result, reasons });
 });
 

@@ -77,6 +77,7 @@ async function expectRejected(
   const countBefore = await checksToday();
   const modelCalls = fakeOpenRouter();
   const realQuery = pool.query.bind(pool);
+  const connect = mock.method(pool, "connect");
   const query = mock.method(pool, "query", (...args: Parameters<typeof pool.query>) => realQuery(...args));
   try {
     const res = await postRaw(body);
@@ -88,6 +89,8 @@ async function expectRejected(
     const queries = query.mock.calls.map((call) => String(call.arguments[0]));
     assert.equal(queries.length, 1, `database queries for ${body.slice(0, 80)}`);
     assert.match(queries[0]!, /FROM api_keys WHERE key_hash/);
+    // That query's own connection and no other: a limit reservation would have taken a second one.
+    assert.equal(connect.mock.callCount(), 1, `database connections for ${body.slice(0, 80)}`);
     assert.equal(modelCalls(), 0, `model calls for ${body.slice(0, 80)}`);
   } finally {
     mock.restoreAll();

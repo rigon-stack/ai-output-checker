@@ -5,7 +5,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
-import { createTestKey, removeTestKeys, type TestKey } from "./helpers.js";
+import { createTestKey, mockReservationQueries, removeTestKeys, type TestKey } from "./helpers.js";
 
 let server: Server;
 let baseUrl: string;
@@ -16,7 +16,7 @@ const originalLimit = process.env.DAILY_CHECK_LIMIT;
 before(async () => {
   testKey = await createTestKey();
   server = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -49,9 +49,13 @@ test("over the daily limit: 429 with body and Retry-After, no model call, no row
   mock.method(pool, "query", async (sql: string, params?: unknown[]) => {
     // The API key lookup is the one query that runs before the limit.
     if (sql.includes("FROM api_keys WHERE key_hash")) return realQuery(sql, params);
-    if (sql.includes("count(*)")) return { rows: [{ count: 2 }] };
     otherQueries.push(sql);
     throw new Error("no other query expected");
+  });
+  mockReservationQueries(async (sql, run) => {
+    if (sql.includes("count(*)")) return { rows: [{ count: 2 }] };
+    if (sql.startsWith("INSERT")) otherQueries.push(sql);
+    return run();
   });
   let modelCalls = 0;
   mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -85,10 +89,9 @@ test("over the daily limit: 429 with body and Retry-After, no model call, no row
 
 test("a failed count query gives 500 and does not call the model", async () => {
   let modelCalls = 0;
-  const realQuery = pool.query.bind(pool);
-  mock.method(pool, "query", async (sql: string, params?: unknown[]) => {
+  mockReservationQueries(async (sql, run) => {
     if (sql.includes("count(*)")) throw new Error("db down");
-    return realQuery(sql, params);
+    return run();
   });
   mock.method(console, "error", () => {});
   mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {

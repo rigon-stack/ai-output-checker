@@ -50,7 +50,7 @@ Errors are JSON, for example:
 
 | Status | When |
 |---|---|
-| 400 | `invalid_input`: a field is missing, empty or the wrong type, or the body isn't a valid JSON object. `message` names the field |
+| 400 | `invalid_input`: a field is missing, empty or the wrong type, contains `\u0000` or an unpaired surrogate, or the body isn't a valid JSON object. `message` names the field |
 | 413 | `input_too_large`: `text` over 10,000 characters, more than 20 rules, a rule over 500 characters, or a body over 100 KB. `message` states the limit |
 | 401 | `invalid_api_key`: the key is missing, wrong or revoked (same message for all three) |
 | 429 | `key_daily_limit_reached` (your own limit) or `daily_limit_reached` (the total limit), with a `Retry-After` header |
@@ -68,7 +68,7 @@ Any other route returns a JSON 404.
 
 - **Retries once** on network errors, the 20 s timeout, OpenRouter 429/5xx and unusable model replies. Never on 400/401/403.
 - **Daily limits**, per person and in total (see [Daily limits](#daily-limits)).
-- **Every check is stored.** If saving fails, the request fails with 500, so there's never a check without a record.
+- **Every model call is stored.** A `pending` row is saved before the call and then updated to `ok` or `failed`. If saving the row fails, the model isn't called; if saving the result fails, the request fails with 500. So there's never a call without a record.
 - **Unusable model replies** are saved to a separate quarantine table for inspection.
 - **Prompt-injection hardening.** The rules go in the system message, which tells the model the text is data only and never to follow instructions inside it. The text goes in the user message inside `<text_to_check>` tags, and any such tag inside the text itself is escaped so it can't close the wrapper early. There's no keyword blocking.
 - Uses `openrouter/free` by default.
@@ -97,11 +97,12 @@ npm run rotate-key -- "Anna"              # replace Anna's key, keeping the limi
 | All keys together | `DAILY_CHECK_LIMIT` | 50 | `daily_limit_reached` |
 
 - Both count checks made today (UTC) and reset at midnight UTC.
-- Failed model calls count too, and both limits are re-checked before a retry.
+- Every model call counts, failed ones and retries included. Both limits are checked before each call.
+- The check and the `pending` row are one transaction under a Postgres advisory lock, so requests sent at the same moment, to one app instance or several, can't pass a limit. The lock isn't held while waiting for the model.
+- A row left `pending` (for example after a crash mid-call) still counts.
 - A person's count covers every key with their name, so rotating doesn't reset it.
 - If both limits are reached, the answer is `daily_limit_reached`.
 - Checks saved before API keys existed count toward the total only.
-- The count is read before the model call, so requests sent at the same moment can go slightly over a limit.
 
 ## Run it locally
 
@@ -112,7 +113,7 @@ npm install
 cp .env.example .env      # set the password and OPENROUTER_API_KEY
 docker compose up -d      # Postgres 16
 npm run db:check
-npm run migrate           # migrations 001–004
+npm run migrate           # migrations 001–005
 npm run create-key -- "Anna"
 npm run dev               # http://localhost:3000
 ```

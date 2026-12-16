@@ -20,7 +20,7 @@ before(async () => {
   // The accepted requests below make real (faked-model) checks, so lift the daily limit for this file.
   process.env.DAILY_CHECK_LIMIT = "1000000";
   server = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -77,6 +77,7 @@ async function expectRejected(
   const countBefore = await checksToday();
   const modelCalls = fakeOpenRouter();
   const realQuery = pool.query.bind(pool);
+  const connect = mock.method(pool, "connect");
   const query = mock.method(pool, "query", (...args: Parameters<typeof pool.query>) => realQuery(...args));
   try {
     const res = await postRaw(body);
@@ -88,6 +89,8 @@ async function expectRejected(
     const queries = query.mock.calls.map((call) => String(call.arguments[0]));
     assert.equal(queries.length, 1, `database queries for ${body.slice(0, 80)}`);
     assert.match(queries[0]!, /FROM api_keys WHERE key_hash/);
+    // That query's own connection and no other: a limit reservation would have taken a second one.
+    assert.equal(connect.mock.callCount(), 1, `database connections for ${body.slice(0, 80)}`);
     assert.equal(modelCalls(), 0, `model calls for ${body.slice(0, 80)}`);
   } finally {
     mock.restoreAll();

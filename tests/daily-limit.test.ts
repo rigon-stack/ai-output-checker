@@ -5,13 +5,16 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
+import { createTestKey, removeTestKeys, type TestKey } from "./helpers.js";
 
 let server: Server;
 let baseUrl: string;
+let testKey: TestKey;
 const realFetch = globalThis.fetch;
 const originalLimit = process.env.DAILY_CHECK_LIMIT;
 
 before(async () => {
+  testKey = await createTestKey();
   server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
   });
@@ -26,13 +29,14 @@ afterEach(() => {
 
 after(async () => {
   await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  await removeTestKeys();
   await pool.end();
 });
 
 function post(text: string) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...testKey.headers },
     body: JSON.stringify({ text, rules: ["be nice"] }),
   });
 }
@@ -41,7 +45,10 @@ test("over the daily limit: 429 with body and Retry-After, no model call, no row
   process.env.DAILY_CHECK_LIMIT = "2";
   // Pretend 2 checks were already made today; record every other query so we can prove no row is inserted.
   const otherQueries: string[] = [];
-  mock.method(pool, "query", async (sql: string) => {
+  const realQuery = pool.query.bind(pool);
+  mock.method(pool, "query", async (sql: string, params?: unknown[]) => {
+    // The API key lookup is the one query that runs before the limit.
+    if (sql.includes("FROM api_keys WHERE key_hash")) return realQuery(sql, params);
     if (sql.includes("count(*)")) return { rows: [{ count: 2 }] };
     otherQueries.push(sql);
     throw new Error("no other query expected");

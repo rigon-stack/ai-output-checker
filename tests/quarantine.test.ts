@@ -5,9 +5,11 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
+import { createTestKey, removeTestKeys, type TestKey } from "./helpers.js";
 
 let server: Server;
 let baseUrl: string;
+let testKey: TestKey;
 // Every row these tests create starts with this, so after() can remove exactly those rows.
 const MARKER = "quarantine-test-";
 
@@ -16,6 +18,7 @@ const MARKER = "quarantine-test-";
 const originalLimit = process.env.DAILY_CHECK_LIMIT;
 
 before(async () => {
+  testKey = await createTestKey();
   process.env.DAILY_CHECK_LIMIT = "1000000";
   server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, () => resolve(s));
@@ -33,6 +36,7 @@ after(async () => {
   await pool.query("DELETE FROM checks WHERE text LIKE $1", [`${MARKER}%`]);
   await pool.query("DELETE FROM quarantine WHERE text LIKE $1", [`${MARKER}%`]);
   await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  await removeTestKeys();
   await pool.end();
 });
 
@@ -53,7 +57,7 @@ function modelReplies(content: string) {
 async function postCheck(text: string) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...testKey.headers },
     body: JSON.stringify({ text, rules: ["be nice"] }),
   });
 }

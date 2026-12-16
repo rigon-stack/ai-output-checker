@@ -20,7 +20,7 @@ before(async () => {
   // The accepted requests below make real (faked-model) checks, so lift the daily limit for this file.
   process.env.DAILY_CHECK_LIMIT = "1000000";
   server = await new Promise<Server>((resolve) => {
-    const s = app.listen(0, () => resolve(s));
+    const s = app.listen(0, "127.0.0.1", () => resolve(s));
   });
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });

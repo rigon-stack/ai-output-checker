@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "db:check": "tsx --env-file=.env src/db.ts",
     "test": "tsx --env-file=.env --test --test-concurrency=1 tests/*.test.ts",
-    "migrate": "tsx --env-file=.env src/migrate.ts"
+    "migrate": "tsx --env-file=.env src/migrate.ts",
+    "create-key": "tsx --env-file=.env src/keys-cli.ts create",
+    "rotate-key": "tsx --env-file=.env src/keys-cli.ts rotate"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

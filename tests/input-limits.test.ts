@@ -4,16 +4,19 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
+import { createTestKey, removeTestKeys, type TestKey } from "./helpers.js";
 import { MAX_RULE_CHARS, MAX_RULES, MAX_TEXT_CHARS } from "../src/limits.js";
 
 let server: Server;
 let baseUrl: string;
+let testKey: TestKey;
 // Every row these tests create starts with this, so after() can remove exactly those rows.
 const MARKER = "input-limits-test-";
 const realFetch = globalThis.fetch;
 const originalLimit = process.env.DAILY_CHECK_LIMIT;
 
 before(async () => {
+  testKey = await createTestKey();
   // The accepted requests below make real (faked-model) checks, so lift the daily limit for this file.
   process.env.DAILY_CHECK_LIMIT = "1000000";
   server = await new Promise<Server>((resolve) => {
@@ -29,6 +32,7 @@ after(async () => {
   else process.env.DAILY_CHECK_LIMIT = originalLimit;
   await pool.query("DELETE FROM checks WHERE text LIKE $1", [`${MARKER}%`]);
   await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  await removeTestKeys();
   await pool.end();
 });
 
@@ -36,7 +40,7 @@ after(async () => {
 function postRaw(body: string) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...testKey.headers },
     body,
   });
 }
@@ -62,8 +66,8 @@ async function checksToday(): Promise<number> {
   return rows[0]!.count;
 }
 
-// Sends a request that must be rejected and proves it had no side effects: no database query at all
-// (so no daily-limit check and no row in checks), no model call, and today's real count unchanged.
+// Sends a request that must be rejected and proves it had no side effects: no database query except the
+// API key lookup (so no daily-limit check and no row in checks), no model call, and today's real count unchanged.
 async function expectRejected(
   body: string,
   status: 400 | 413,
@@ -81,7 +85,9 @@ async function expectRejected(
     const json = (await res.json()) as { error: string; message: string };
     assert.equal(json.error, error, `error for ${body.slice(0, 80)}`);
     assert.match(json.message, message, `message for ${body.slice(0, 80)}`);
-    assert.equal(query.mock.callCount(), 0, `database queries for ${body.slice(0, 80)}`);
+    const queries = query.mock.calls.map((call) => String(call.arguments[0]));
+    assert.equal(queries.length, 1, `database queries for ${body.slice(0, 80)}`);
+    assert.match(queries[0]!, /FROM api_keys WHERE key_hash/);
     assert.equal(modelCalls(), 0, `model calls for ${body.slice(0, 80)}`);
   } finally {
     mock.restoreAll();

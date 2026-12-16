@@ -4,10 +4,22 @@
 
 A small HTTP service that checks AI-generated text against your own rules before you use it.
 You send the text and a list of rules; a model (via OpenRouter) says whether the text passes or should be flagged, and why. Every check is saved to Postgres.
+Checking needs an API key, and each key has a daily limit.
 
 ## Endpoints
 
 ### `POST /check`
+
+Needs an API key (see [API keys](#api-keys)):
+
+```bash
+curl http://localhost:3000/check \
+  -H "Authorization: Bearer $AOC_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"text": "Hello there.", "rules": ["be polite"]}'
+```
+
+Body:
 
 ```json
 { "text": "string", "rules": ["string", "..."] }
@@ -28,7 +40,7 @@ Limits:
 | Whole body | At most 100 KB |
 
 Characters are counted as Unicode code points, so an emoji counts as one. The limits live in `src/limits.ts`.
-Input is validated before anything else, so a rejected request never calls the model, writes to the database or counts toward the daily limit.
+The API key is checked first, before the body is read. Input is validated next, so a rejected request never calls the model, writes to the database or counts toward a daily limit.
 
 Errors are JSON, for example:
 
@@ -40,25 +52,56 @@ Errors are JSON, for example:
 |---|---|
 | 400 | `invalid_input`: a field is missing, empty or the wrong type, or the body isn't a valid JSON object. `message` names the field |
 | 413 | `input_too_large`: `text` over 10,000 characters, more than 20 rules, a rule over 500 characters, or a body over 100 KB. `message` states the limit |
-| 429 | The daily limit is reached (`Retry-After` header included) |
+| 401 | `invalid_api_key`: the key is missing, wrong or revoked (same message for all three) |
+| 429 | `key_daily_limit_reached` (your own limit) or `daily_limit_reached` (the total limit), with a `Retry-After` header |
 | 502 | OpenRouter config error (400/401/403), not retried |
 | 503 | `model_unavailable`: a temporary model error happened twice |
 | 500 | Database error |
 
 ### `GET /health`
 
-`{ "ok": true }`, or `503` with `{ "ok": false }` if the database doesn't answer.
+No key needed. `{ "ok": true }`, or `503` with `{ "ok": false }` if the database doesn't answer.
 
 Any other route returns a JSON 404.
 
 ## How it behaves
 
 - **Retries once** on network errors, the 20 s timeout, OpenRouter 429/5xx and unusable model replies. Never on 400/401/403.
-- **Daily limit** (`DAILY_CHECK_LIMIT`, default 50). Failed model calls count toward it too, and it's re-checked before a retry.
+- **Daily limits**, per person and in total (see [Daily limits](#daily-limits)).
 - **Every check is stored.** If saving fails, the request fails with 500, so there's never a check without a record.
 - **Unusable model replies** are saved to a separate quarantine table for inspection.
 - **Prompt-injection hardening.** The rules go in the system message, which tells the model the text is data only and never to follow instructions inside it. The text goes in the user message inside `<text_to_check>` tags, and any such tag inside the text itself is escaped so it can't close the wrapper early. There's no keyword blocking.
-- Uses `openrouter/free` by default. There's no auth yet.
+- Uses `openrouter/free` by default.
+
+## API keys
+
+Keys are managed from the command line, on a machine that can reach the database. There is no sign-in or key endpoint.
+
+```bash
+npm run create-key -- "Anna"              # limit of 20 checks a day
+npm run create-key -- "Ben" --limit 10
+npm run rotate-key -- "Anna"              # replace Anna's key, keeping the limit
+```
+
+- The full key (`aoc_...`) is **printed once**. Only its SHA-256 hash and first 8 characters are stored, so a lost key can't be recovered; rotate it instead.
+- To use it, send `Authorization: Bearer <key>` with `POST /check`.
+- A name has at most one active key. `create-key` fails if it already has one; `rotate-key` fails if it has none.
+- Names are case-sensitive.
+- Rotating revokes the old key at once. Revoked keys are kept in the database.
+
+## Daily limits
+
+| Limit | Set by | Default | Error code |
+|---|---|---|---|
+| Per person | `--limit` on `create-key` | 20 | `key_daily_limit_reached` |
+| All keys together | `DAILY_CHECK_LIMIT` | 50 | `daily_limit_reached` |
+
+- Both count checks made today (UTC) and reset at midnight UTC.
+- Failed model calls count too, and both limits are re-checked before a retry.
+- A person's count covers every key with their name, so rotating doesn't reset it.
+- If both limits are reached, the answer is `daily_limit_reached`.
+- Checks saved before API keys existed count toward the total only.
+- The count is read before the model call, so requests sent at the same moment can go slightly over a limit.
 
 ## Run it locally
 
@@ -69,7 +112,8 @@ npm install
 cp .env.example .env      # set the password and OPENROUTER_API_KEY
 docker compose up -d      # Postgres 16
 npm run db:check
-npm run migrate           # migrations 001–003
+npm run migrate           # migrations 001–004
+npm run create-key -- "Anna"
 npm run dev               # http://localhost:3000
 ```
 

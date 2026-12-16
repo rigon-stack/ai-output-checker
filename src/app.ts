@@ -1,11 +1,14 @@
 import express, { type ErrorRequestHandler, type Response } from "express";
+import { requireApiKey } from "./auth.js";
 import { checkText, ModelError, ModelUnavailableError, UnusableReplyError } from "./checker.js";
 import { checkDb, pool } from "./db.js";
+import type { ApiKey } from "./keys.js";
 import { MAX_BODY_SIZE, validateCheckRequest } from "./limits.js";
 
 export const app = express();
-// A body over the limit or with broken JSON never reaches a route; the error handler turns it into JSON.
-app.use(express.json({ limit: MAX_BODY_SIZE }));
+// Used on the route, after the API key check, so nothing is parsed for a caller without a key.
+// A body over the limit or with broken JSON never reaches the route handler; the error handler turns it into JSON.
+const parseJson = express.json({ limit: MAX_BODY_SIZE });
 
 // Saves an unusable model reply for later inspection. Never throws: a failed insert is only logged,
 // so the model call can carry on (retry or fail) as if nothing happened.
@@ -22,9 +25,13 @@ async function quarantine(text: string, rules: string[], err: UnusableReplyError
 
 // Saves a failed request to OpenRouter so it counts toward the daily limit. Never throws: a failed insert is only logged,
 // so the model call can carry on (retry or fail) as if nothing happened.
-async function recordFailedCheck(text: string, rules: string[]): Promise<void> {
+async function recordFailedCheck(text: string, rules: string[], apiKeyId: string): Promise<void> {
   try {
-    await pool.query("INSERT INTO checks (text, rules, status) VALUES ($1, $2, 'failed')", [text, JSON.stringify(rules)]);
+    await pool.query("INSERT INTO checks (text, rules, status, api_key_id) VALUES ($1, $2, 'failed', $3)", [
+      text,
+      JSON.stringify(rules),
+      apiKeyId,
+    ]);
   } catch (insertErr) {
     console.error("Failed to record failed check:", insertErr);
   }
@@ -36,34 +43,58 @@ function dailyCheckLimit(): number {
   return process.env.DAILY_CHECK_LIMIT?.trim() && Number.isFinite(limit) && limit >= 0 ? limit : 50;
 }
 
-// Thrown when the daily limit is reached before a retry; the error handler answers it like the normal limit.
+// The total limit covers all keys together; the key limit covers one person.
+type ReachedLimit = { error: "daily_limit_reached" | "key_daily_limit_reached"; limit: number };
+
+// Thrown when a daily limit is reached before a retry; the error handler answers it like the normal limit.
 class DailyLimitReachedError extends Error {
   override name = "DailyLimitReachedError";
-  constructor(readonly limit: number) {
-    super(`Daily check limit of ${limit} reached`);
+  constructor(readonly reached: ReachedLimit) {
+    super(`Daily check limit of ${reached.limit} reached (${reached.error})`);
   }
 }
 
+const TODAY = "checks.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
+
 // Number of checks made today (UTC), failed ones included. A failing query rejects and becomes a 500.
 async function checksToday(): Promise<number> {
+  const { rows } = await pool.query<{ count: number }>(`SELECT count(*)::int AS count FROM checks WHERE ${TODAY}`);
+  return rows[0]!.count;
+}
+
+// The same for one person: counted by name across all their keys, so rotating a key doesn't reset it.
+async function checksTodayFor(name: string): Promise<number> {
   const { rows } = await pool.query<{ count: number }>(
-    "SELECT count(*)::int AS count FROM checks WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+    `SELECT count(*)::int AS count FROM checks JOIN api_keys ON api_keys.id = checks.api_key_id
+     WHERE api_keys.name = $1 AND ${TODAY}`,
+    [name],
   );
   return rows[0]!.count;
 }
 
-// 429 with Retry-After pointing at the next UTC midnight, when the count starts again.
-function sendDailyLimitReached(res: Response, limit: number): void {
+// The limit that stops another model call, or null. If both are reached, the total one is reported.
+async function reachedLimit(apiKey: ApiKey): Promise<ReachedLimit | null> {
+  const total = dailyCheckLimit();
+  if ((await checksToday()) >= total) return { error: "daily_limit_reached", limit: total };
+  if ((await checksTodayFor(apiKey.name)) >= apiKey.dailyLimit) {
+    return { error: "key_daily_limit_reached", limit: apiKey.dailyLimit };
+  }
+  return null;
+}
+
+// 429 with Retry-After pointing at the next UTC midnight, when the counts start again.
+function sendDailyLimitReached(res: Response, { error, limit }: ReachedLimit): void {
   const now = new Date();
   const resetsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
   res
     .status(429)
     .set("Retry-After", String(Math.ceil((resetsAt.getTime() - now.getTime()) / 1000)))
-    .json({ error: "daily_limit_reached", limit, resetsAt: resetsAt.toISOString() });
+    .json({ error, limit, resetsAt: resetsAt.toISOString() });
 }
 
-app.post("/check", async (req, res) => {
-  // Validation runs first: a rejected request never touches the database, the daily limit or the model.
+app.post("/check", requireApiKey, parseJson, async (req, res) => {
+  const apiKey: ApiKey = res.locals.apiKey;
+  // Validation runs before any limit: a rejected request never writes to the database, counts or calls the model.
   const validation = validateCheckRequest(req.body);
   if (!validation.ok) {
     const { status, error, message } = validation.error;
@@ -74,10 +105,10 @@ app.post("/check", async (req, res) => {
   // so a failed model call or a failed insert never reaches res.json.
   const { text, rules } = validation.value;
 
-  // Daily limit: checked before the model is called. A failing count query rejects and becomes a 500.
-  const limit = dailyCheckLimit();
-  if ((await checksToday()) >= limit) {
-    sendDailyLimitReached(res, limit);
+  // Daily limits: checked before the model is called. A failing count query rejects and becomes a 500.
+  const reached = await reachedLimit(apiKey);
+  if (reached) {
+    sendDailyLimitReached(res, reached);
     return;
   }
 
@@ -87,18 +118,19 @@ app.post("/check", async (req, res) => {
       // Only replies the model actually sent go to quarantine; timeouts and network errors have nothing to keep.
       if (err instanceof UnusableReplyError) await quarantine(text, rules, err);
       // Every request we sent uses up one check from the daily limit, so a failed one gets a row too.
-      await recordFailedCheck(text, rules);
+      await recordFailedCheck(text, rules, apiKey.id);
     },
-    // A retry is another request against the limit, and the failed try above already used one, so check again.
+    // A retry is another request against the limits, and the failed try above already used one, so check again.
     beforeRetry: async () => {
-      if ((await checksToday()) >= limit) throw new DailyLimitReachedError(limit);
+      const reached = await reachedLimit(apiKey);
+      if (reached) throw new DailyLimitReachedError(reached);
     },
   });
   const { result, reasons, model } = outcome;
   // JSON.stringify because pg would otherwise send JS arrays as Postgres arrays, not JSONB.
   await pool.query(
-    "INSERT INTO checks (text, rules, result, reasons, model) VALUES ($1, $2, $3, $4, $5)",
-    [text, JSON.stringify(rules), result, JSON.stringify(reasons), model],
+    "INSERT INTO checks (text, rules, result, reasons, model, api_key_id) VALUES ($1, $2, $3, $4, $5, $6)",
+    [text, JSON.stringify(rules), result, JSON.stringify(reasons), model, apiKey.id],
   );
   res.json({ result, reasons });
 });
@@ -125,7 +157,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, next) => {
     return;
   }
   if (err instanceof DailyLimitReachedError) {
-    sendDailyLimitReached(res, err.limit);
+    sendDailyLimitReached(res, err.reached);
     return;
   }
   // Checked before ModelError because ModelUnavailableError is a subclass of it.

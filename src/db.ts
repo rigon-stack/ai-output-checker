@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { attachDatabasePool } from "@vercel/functions";
 import pg from "pg";
 
 const connectionString = process.env.DATABASE_URL;
@@ -7,8 +8,10 @@ if (!connectionString) {
 }
 
 // One shared pool for the whole app; it opens connections on demand and reuses them.
-export const pool = new pg.Pool({ connectionString });
+export const pool = new pg.Pool({ connectionString, max: 5, idleTimeoutMillis: 5000 });
 pool.on("error", (err) => console.error("Idle database connection lost:", err.message));
+// On Vercel, keeps the function alive until idle connections are closed. Does nothing elsewhere.
+attachDatabasePool(pool);
 
 export async function checkDb(): Promise<void> {
   const { rows } = await pool.query<{ ok: number }>("SELECT 1 AS ok");

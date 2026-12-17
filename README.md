@@ -125,6 +125,30 @@ npm test          # node:test, needs the Postgres container running
 npm run typecheck
 ```
 
+## Deployment
+
+The app runs on [Vercel](https://vercel.com) with a [Neon](https://neon.com) Postgres database. Vercel detects `src/app.ts` as the entry file, so there is no `api/` folder or `vercel.json`.
+
+Set these in the Vercel project's environment variables:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | Neon's **pooled** connection string (the host name contains `-pooler`) |
+| `OPENROUTER_API_KEY` | Your OpenRouter key |
+| `OPENROUTER_MODEL` | Optional, default `openrouter/free` |
+| `DAILY_CHECK_LIMIT` | Optional, default 50 |
+
+Migrations and key commands are run from your own machine, with Neon's **direct** connection string (no `-pooler`). A `DATABASE_URL` set in the shell takes precedence over the one in `.env`:
+
+```bash
+read -rs DIRECT_URL       # paste the direct connection string; it isn't shown or saved in history
+DATABASE_URL="$DIRECT_URL" npm run migrate
+DATABASE_URL="$DIRECT_URL" npm run create-key -- "Anna"
+unset DIRECT_URL
+```
+
+`rotate-key` works the same way. The `.env` file must exist, as in [Run it locally](#run-it-locally). Run the migrations before the first request.
+
 ## Environment variables
 
 `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `DATABASE_URL`, `PORT`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `DAILY_CHECK_LIMIT`

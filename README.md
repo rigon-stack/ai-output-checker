@@ -106,7 +106,7 @@ npm run rotate-key -- "Anna"              # replace Anna's key, keeping the limi
 
 ## Run it locally
 
-Needs Node ≥ 20.6 and Docker.
+Needs Node 24 and Docker.
 
 ```bash
 npm install

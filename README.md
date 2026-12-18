@@ -6,6 +6,12 @@ A small HTTP service that checks AI-generated text against your own rules before
 You send the text and a list of rules; a model (via OpenRouter) says whether the text passes or should be flagged, which rules it breaks, why, and which words break them.
 Checking through the API needs an API key, and each key has a daily limit. A web page can check without a key, within a shared daily limit (see [`POST /web/check`](#post-webcheck)).
 
+Try it: https://ai-output-checker.vercel.app (no key needed)
+
+![The Normal view in light, with the Healthcare ad example flagged](docs/images/demo-normal-light.png)
+
+![The CLI view in dark, with the Healthcare ad example flagged](docs/images/demo-cli-dark.png)
+
 **Privacy:** every checked text and its rules are sent to an AI model through OpenRouter, and saved in the database together with the result.
 
 ## Web page

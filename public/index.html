@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-output-checker: check AI text against your own rules</title>
+<meta name="description" content="Write the rules in plain words. Get pass or flag, with the reasons.">
+<link rel="icon" href="/icon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="/icon-16.png" sizes="16x16" type="image/png">
+<link rel="icon" href="/icon.svg" sizes="any" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://ai-output-checker.vercel.app/">
+<meta property="og:title" content="ai-output-checker: check AI text against your own rules">
+<meta property="og:description" content="Write the rules in plain words. Get pass or flag, with the reasons.">
+<meta property="og:image" content="https://ai-output-checker.vercel.app/link-preview.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Check AI text against your own rules. Lose 10 kg in a week, guaranteed! Promises guaranteed weight loss results">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ai-output-checker: check AI text against your own rules">
+<meta name="twitter:description" content="Write the rules in plain words. Get pass or flag, with the reasons.">
+<meta name="twitter:image" content="https://ai-output-checker.vercel.app/link-preview.png">
+<link rel="preload" href="/fonts/courier-prime-700-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/libre-franklin-400-700-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/styles.css">
+<script src="/theme.js"></script>
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+<div class="bar">
+<a class="name" href="/">ai-output-checker</a>
+<nav class="nav" aria-label="View and theme">
+<div class="views js-only"><button type="button" class="tab" id="tab-normal" aria-pressed="true">Normal</button><button type="button" class="tab" id="tab-cli" aria-pressed="false">CLI</button></div>
+<div class="themes js-only"><button type="button" class="tab" id="tab-light" aria-pressed="false">Light</button><button type="button" class="tab" id="tab-dark" aria-pressed="false">Dark</button></div>
+<a class="gh" href="https://github.com/rigon-stack/ai-output-checker">GitHub</a>
+</nav>
+</div>
+</header>
+<div id="views" class="views-wrap">
+<main id="normal" class="normal">
+<section class="intro">
+<h1 class="title">Check AI text against your own rules</h1>
+<p class="lead">Write the rules in plain words. Get pass or flag, with the reasons.</p>
+<noscript><p class="nojs">Checking needs JavaScript. You can still use the API from your code.</p></noscript>
+<div class="js-only">
+<div class="fields">
+<div class="field-text">
+<div class="label-row label-row-text"><label for="text" class="label">Text to check</label><span id="text-msg" class="alert" role="alert" hidden></span></div>
+<textarea id="text" rows="4"></textarea>
+</div>
+<div class="field-rules">
+<div class="label-row"><h2 id="rules" class="label">Rules</h2><span id="rule-msg" class="alert" role="alert" hidden></span></div>
+<ul id="rule-list" class="rule-list" aria-labelledby="rules"></ul>
+<div class="rule-row"><input id="rule" type="text" aria-label="New rule" placeholder="Write another rule"><button type="button" id="add" class="add">Add rule</button></div>
+</div>
+</div>
+<div class="actions">
+<div class="check-row"><button type="button" id="check" class="check" data-kind="solid" aria-disabled="false">Check</button><span class="hint">No login and no API key needed.</span></div>
+<div class="examples"><span class="examples-label">Or try an example:</span><button type="button" class="example" data-example="ad" aria-pressed="false">Healthcare ad</button><button type="button" class="example" data-example="reply" aria-pressed="false">Support reply</button><button type="button" class="example" data-example="product" aria-pressed="false">Product text</button></div>
+</div>
+<p class="privacy">Checks are saved and sent to an AI model. Don't paste private text.</p>
+</div>
+</section>
+<section id="band" class="band js-only" aria-label="Result" aria-live="polite">
+<div id="band-body"></div>
+<div class="counter-wrap"><p id="counter" class="counter"></p></div>
+</section>
+<section class="code-sec">
+<div class="code-head"><h2 class="code-title">Use it from your code</h2><button type="button" class="copy js-only">Copy</button></div>
+<div class="code-body"><pre class="code" id="curl">curl https://ai-output-checker.vercel.app/check \
+  -H "Authorization: Bearer YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"text": "Lose 10 kg in a week, guaranteed!",
+       "rules": ["Must not promise guaranteed results"]}'</pre>
+<p class="code-note">The page works without a key. Calling the API from your code needs one.</p></div>
+</section>
+</main>
+<main id="cli" class="cli js-only">
+<h1 class="cli-title">Check AI text against your own rules</h1>
+<p class="cli-lead">Write the rules in plain words. Get pass or flag, with the reasons.</p>
+<div id="term" class="term">
+<div id="log" class="log" role="log" aria-label="Output"></div>
+<div id="prompt" class="prompt"><span class="dollar" aria-hidden="true">$</span><textarea id="cmd" rows="1" aria-label="Command" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea></div>
+</div>
+<div class="quick"><button type="button" data-run="example healthcare">example healthcare</button><button type="button" data-run="curl">curl</button><button type="button" data-run="help">help</button></div>
+<p class="privacy privacy-cli">Checks are saved and sent to an AI model. Don't paste private text.</p>
+</main>
+</div>
+</body>
+</html>

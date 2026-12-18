@@ -8,6 +8,10 @@ Checking through the API needs an API key, and each key has a daily limit. A web
 
 **Privacy:** every checked text and its rules are sent to an AI model through OpenRouter, and saved in the database together with the result.
 
+## Web page
+
+[ai-output-checker.vercel.app](https://ai-output-checker.vercel.app/) is a one-page site for trying the checker without a key: a form (Normal) and a small command line (CLI), in light and dark. It is plain HTML, CSS and JavaScript in `public/`, with no build step, and it uses only `GET /web/status` and `POST /web/check`. On Vercel the folder is served from the CDN, with the security headers and Content Security Policy in `vercel.json`. Locally, `npm run dev` serves it at http://localhost:3000. The fonts (Courier Prime, Libre Franklin) are in `public/fonts/` with their licenses.
+
 ## Endpoints
 
 ### `POST /check`
@@ -164,7 +168,7 @@ npm run typecheck
 
 ## Deployment
 
-The app runs on [Vercel](https://vercel.com) with a [Neon](https://neon.com) Postgres database. Vercel detects `src/app.ts` as the entry file, so there is no `api/` folder or `vercel.json`.
+The app runs on [Vercel](https://vercel.com) with a [Neon](https://neon.com) Postgres database. Vercel detects `src/app.ts` as the entry file, so there is no `api/` folder. `vercel.json` only adds response headers; `public/` is served from the CDN, not through Express.
 
 Set these in the Vercel project's environment variables:
 

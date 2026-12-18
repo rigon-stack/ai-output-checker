@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import express, { type ErrorRequestHandler, type RequestHandler, type Response } from "express";
 import { requireApiKey } from "./auth.js";
 import { checkText, ModelError, ModelUnavailableError, UnusableReplyError } from "./checker.js";
@@ -181,6 +182,10 @@ app.get("/health",async (req, res) => {
     res.status(503).json({ ok: false })
   }
 });
+
+// The web page (public/). Vercel serves that folder from its CDN and never reaches this; it is here so the page
+// also works with `npm run dev`. It comes after every API route, so it can't change any of them.
+app.use(express.static(fileURLToPath(new URL("../public/", import.meta.url)), { index: "index.html" }));
 
 app.use((req, res) => {
   res.status(404).json({ error: "This route doesnt exist" });

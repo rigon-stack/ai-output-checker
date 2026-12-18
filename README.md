@@ -3,8 +3,10 @@
 [![CI](https://github.com/rigon-stack/ai-output-checker/actions/workflows/ci.yml/badge.svg)](https://github.com/rigon-stack/ai-output-checker/actions/workflows/ci.yml)
 
 A small HTTP service that checks AI-generated text against your own rules before you use it.
-You send the text and a list of rules; a model (via OpenRouter) says whether the text passes or should be flagged, and why. Every check is saved to Postgres.
-Checking needs an API key, and each key has a daily limit.
+You send the text and a list of rules; a model (via OpenRouter) says whether the text passes or should be flagged, which rules it breaks, why, and which words break them.
+Checking through the API needs an API key, and each key has a daily limit. A web page can check without a key, within a shared daily limit (see [`POST /web/check`](#post-webcheck)).
+
+**Privacy:** every checked text and its rules are sent to an AI model through OpenRouter, and saved in the database together with the result.
 
 ## Endpoints
 
@@ -28,8 +30,18 @@ Body:
 Returns:
 
 ```json
-{ "result": "pass" | "flag", "reasons": ["..."] }
+{
+  "result": "flag",
+  "reasons": ["Promises guaranteed weight loss results"],
+  "broken": [{ "rule": 0, "reason": "Promises guaranteed weight loss results", "words": "guaranteed" }]
+}
 ```
+
+- `broken` has one entry per broken rule, and is empty for a `pass`.
+  - `rule` is the position of the rule in the `rules` array you sent, starting at 0.
+  - `reason` is one short sentence, at most 300 characters (a longer one is cut and ends in `…`).
+  - `words` is the exact piece of your text that breaks the rule, or `null` when nothing in the text can be pointed at (for example when something is missing) or the model's quote couldn't be found in the text.
+- `reasons` is the list of reasons from `broken`, in the same order. It is kept for existing users.
 
 Limits:
 
@@ -58,6 +70,27 @@ Errors are JSON, for example:
 | 503 | `model_unavailable`: a temporary model error happened twice |
 | 500 | Database error |
 
+### `POST /web/check`
+
+For the web page; needs no key. The body, validation, limits on input, retries, quarantine and saved rows are the same as `POST /check`.
+All visitors share one daily limit of 20 checks, which also counts toward the total limit (see [Daily limits](#daily-limits)).
+
+Every answer, success or error, also has these fields:
+
+```json
+{ "checksLeft": 12, "limit": 20, "resetsAt": "2026-12-18T00:00:00.000Z" }
+```
+
+- `checksLeft`: checks the web page can still make today, counted after this request, so failed calls and retries are included. It is the smaller of what is left of the website's limit and of the total limit, and never below 0. It is `null` if counting failed; the rest of the answer is unchanged.
+- `limit`: the website's daily limit, also on a `429`. There, `error` says which limit stopped the check: `key_daily_limit_reached` (the website's) or `daily_limit_reached` (the total).
+- `resetsAt`: the next midnight UTC, when the counts start again.
+
+If the `website` row is missing (migration 006 hasn't run), both web routes answer `500` and log why; no check is ever run without a limit. No CORS headers are sent: the page is served from the same address.
+
+### `GET /web/status`
+
+No key needed. Returns `{ "checksLeft", "limit", "resetsAt" }`, counted as above, with `Cache-Control: no-store`. It never calls the model and writes nothing.
+
 ### `GET /health`
 
 No key needed. `{ "ok": true }`, or `503` with `{ "ok": false }` if the database doesn't answer.
@@ -70,7 +103,9 @@ Any other route returns a JSON 404.
 - **Daily limits**, per person and in total (see [Daily limits](#daily-limits)).
 - **Every model call is stored.** A `pending` row is saved before the call and then updated to `ok` or `failed`. If saving the row fails, the model isn't called; if saving the result fails, the request fails with 500. So there's never a call without a record.
 - **Unusable model replies** are saved to a separate quarantine table for inspection.
-- **Prompt-injection hardening.** The rules go in the system message, which tells the model the text is data only and never to follow instructions inside it. The text goes in the user message inside `<text_to_check>` tags, and any such tag inside the text itself is escaped so it can't close the wrapper early. There's no keyword blocking.
+- **Prompt-injection hardening.** The rules go in the system message, which tells the model the text is data only and never to follow instructions inside it, also not when writing a reason or quoting words. The text goes in the user message inside `<text_to_check>` tags, and any such tag inside the text itself is escaped so it can't close the wrapper early. There's no keyword blocking.
+- **The model's reply is checked in our code.** It is unusable (quarantined and retried) if its shape is wrong, it names a rule that doesn't exist, it is a `flag` without broken rules or a `pass` with some. If a rule is listed twice, the first entry is kept.
+- **Quoted words are never trusted.** They are looked up in the checked text: first exactly, then ignoring upper and lower case, curly or straight quotes and differences in spaces and line breaks (also with escaped wrapper tags undone). The answer always has the exact piece of the original text, or `null` if it wasn't found; that never causes a retry.
 - Uses `openrouter/free` by default.
 
 ## API keys
@@ -88,13 +123,15 @@ npm run rotate-key -- "Anna"              # replace Anna's key, keeping the limi
 - A name has at most one active key. `create-key` fails if it already has one; `rotate-key` fails if it has none.
 - Names are case-sensitive.
 - Rotating revokes the old key at once. Revoked keys are kept in the database.
+- The name `website` is reserved for the web page's row: `create-key` and `rotate-key` refuse it, so it can never get a real key.
 
 ## Daily limits
 
 | Limit | Set by | Default | Error code |
 |---|---|---|---|
 | Per person | `--limit` on `create-key` | 20 | `key_daily_limit_reached` |
-| All keys together | `DAILY_CHECK_LIMIT` | 50 | `daily_limit_reached` |
+| Web page, all visitors together | The `website` row in `api_keys` (migration 006) | 20 | `key_daily_limit_reached` |
+| Everything together (keys and web page) | `DAILY_CHECK_LIMIT` | 50 | `daily_limit_reached` |
 
 - Both count checks made today (UTC) and reset at midnight UTC.
 - Every model call counts, failed ones and retries included. Both limits are checked before each call.
@@ -113,7 +150,7 @@ npm install
 cp .env.example .env      # set the password and OPENROUTER_API_KEY
 docker compose up -d      # Postgres 16
 npm run db:check
-npm run migrate           # migrations 001–005
+npm run migrate           # migrations 001–006
 npm run create-key -- "Anna"
 npm run dev               # http://localhost:3000
 ```
@@ -147,7 +184,7 @@ DATABASE_URL="$DIRECT_URL" npm run create-key -- "Anna"
 unset DIRECT_URL
 ```
 
-`rotate-key` works the same way. The `.env` file must exist, as in [Run it locally](#run-it-locally). Run the migrations before the first request.
+`rotate-key` works the same way. The `.env` file must exist, as in [Run it locally](#run-it-locally). Run the migrations before the first request, and before deploying a change that needs a new one: merging to `main` deploys.
 
 ## Environment variables
 

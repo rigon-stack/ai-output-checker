@@ -154,7 +154,7 @@ function fakeOpenRouter(statuses: number[]) {
     if (!String(input).startsWith("https://openrouter.ai/")) return realFetch(input, init);
     const status = statuses[calls++]!;
     if (status !== 200) return new Response("upstream error", { status });
-    const content = '{"result": "pass", "reasons": []}';
+    const content = '{"result": "pass", "broken": []}';
     return new Response(JSON.stringify({ model: "fake/model", choices: [{ message: { content } }] }));
   });
   return () => calls;
@@ -170,7 +170,7 @@ test("a failed first try followed by a good retry gives 200, and both requests c
   try {
     const first = await post(text);
     assert.equal(first.status, 200);
-    assert.deepEqual(await first.json(), { result: "pass", reasons: [] });
+    assert.deepEqual(await first.json(), { result: "pass", reasons: [], broken: [] });
     assert.equal(modelCalls(), 2);
     const { rows } = await pool.query("SELECT status FROM checks WHERE text = $1 ORDER BY id", [text]);
     assert.deepEqual(rows, [{ status: "failed" }, { status: "ok" }]);

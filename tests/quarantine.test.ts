@@ -69,7 +69,7 @@ async function quarantined(text: string) {
 
 // Each failing test below waits for the real 1 s retry delay.
 test("an unusable reply is retried once; a good retry gives 200 and the bad reply is quarantined", async () => {
-  const replies = [modelReplies("Sure! The text looks fine."), modelReplies('{"result": "pass", "reasons": []}')];
+  const replies = [modelReplies("Sure! The text looks fine."), modelReplies('{"result": "pass", "broken": []}')];
   let calls = 0;
   fakeOpenRouter(() => replies[calls++]!());
   mock.method(console, "warn", () => {});
@@ -95,7 +95,7 @@ test("JSON in the wrong shape twice: both replies are quarantined and the reques
   assert.equal(rows.length, 2);
   for (const row of rows) {
     assert.equal(row.raw_reply, '{"verdict": "ok"}');
-    assert.match(row.reason, /did not match/);
+    assert.match(row.reason, /no result "pass" or "flag"/);
   }
 });
 

@@ -13,26 +13,42 @@ const LIMIT_LOCK_ID = 727_001;
 const TODAY = "checks.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
 
 // Read on every request so the limit can be changed without a restart (and in tests).
-function dailyCheckLimit(): number {
+export function dailyCheckLimit(): number {
   const limit = Number(process.env.DAILY_CHECK_LIMIT);
   return process.env.DAILY_CHECK_LIMIT?.trim() && Number.isFinite(limit) && limit >= 0 ? limit : 50;
 }
 
-// The limit that stops another model call, or null. If both are reached, the total one is reported.
-// Counts every row made today (UTC), whatever its status. The person's count goes by name across all
-// their keys, so rotating a key doesn't reset it.
-async function reachedLimit(client: pg.PoolClient, apiKey: ApiKey): Promise<ReachedLimit | null> {
-  const total = dailyCheckLimit();
-  const all = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM checks WHERE ${TODAY}`);
-  if (all.rows[0]!.count >= total) return { error: "daily_limit_reached", limit: total };
+// The next UTC midnight, when both counts start again.
+export function nextResetAt(now = new Date()): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+}
 
-  const own = await client.query<{ count: number }>(
+// Checks made today (UTC), whatever their status: by everyone, and by this key's name. The person's count
+// goes by name across all their keys, so rotating a key doesn't reset it.
+async function countToday(db: pg.Pool | pg.PoolClient, apiKey: ApiKey): Promise<{ all: number; own: number }> {
+  const all = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM checks WHERE ${TODAY}`);
+  const own = await db.query<{ count: number }>(
     `SELECT count(*)::int AS count FROM checks JOIN api_keys ON api_keys.id = checks.api_key_id
      WHERE api_keys.name = $1 AND ${TODAY}`,
     [apiKey.name],
   );
-  if (own.rows[0]!.count >= apiKey.dailyLimit) return { error: "key_daily_limit_reached", limit: apiKey.dailyLimit };
+  return { all: all.rows[0]!.count, own: own.rows[0]!.count };
+}
+
+// The limit that stops another model call, or null. If both are reached, the total one is reported.
+async function reachedLimit(client: pg.PoolClient, apiKey: ApiKey): Promise<ReachedLimit | null> {
+  const total = dailyCheckLimit();
+  const { all, own } = await countToday(client, apiKey);
+  if (all >= total) return { error: "daily_limit_reached", limit: total };
+  if (own >= apiKey.dailyLimit) return { error: "key_daily_limit_reached", limit: apiKey.dailyLimit };
   return null;
+}
+
+// How many more checks this key can make today: the smaller of what is left of its own limit and of the
+// total limit, never below 0. Counted like reserveCheck, but without the lock, so it can be a moment out of date.
+export async function checksLeft(apiKey: ApiKey): Promise<number> {
+  const { all, own } = await countToday(pool, apiKey);
+  return Math.max(0, Math.min(apiKey.dailyLimit - own, dailyCheckLimit() - all));
 }
 
 // Takes one check from both limits by saving a pending row, or says which limit is reached.

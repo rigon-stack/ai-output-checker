@@ -43,7 +43,7 @@ function post(key: TestKey, text = "strict-limits-test", rules = ["be nice"]) {
 
 const goodReply = () =>
   new Response(
-    JSON.stringify({ model: "fake/model", choices: [{ message: { content: '{"result": "pass", "reasons": []}' } }] }),
+    JSON.stringify({ model: "fake/model", choices: [{ message: { content: '{"result": "pass", "broken": []}' } }] }),
   );
 
 // Replaces the model with `answer` and counts the calls. Nothing reaches the real model.

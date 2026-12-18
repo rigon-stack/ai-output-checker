@@ -53,7 +53,7 @@ function fakeOpenRouter() {
   mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
     if (!String(input).startsWith("https://openrouter.ai/")) return realFetch(input, init);
     calls++;
-    const content = '{"result": "pass", "reasons": []}';
+    const content = '{"result": "pass", "broken": []}';
     return new Response(JSON.stringify({ model: "fake/model", choices: [{ message: { content } }] }));
   });
   return () => calls;
@@ -182,7 +182,7 @@ test("requests exactly at the limits are accepted and checked", async () => {
   for (const [i, body] of atLimit.entries()) {
     const res = await post(body);
     assert.equal(res.status, 200, `case ${i}`);
-    assert.deepEqual(await res.json(), { result: "pass", reasons: [] });
+    assert.deepEqual(await res.json(), { result: "pass", reasons: [], broken: [] });
   }
   assert.equal(modelCalls(), atLimit.length);
 });

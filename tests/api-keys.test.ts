@@ -48,7 +48,7 @@ function fakeOpenRouter(statuses: number[] = []) {
     if (!String(input).startsWith("https://openrouter.ai/")) return realFetch(input, init);
     const status = statuses[calls++] ?? 200;
     if (status !== 200) return new Response("upstream error", { status });
-    const content = '{"result": "pass", "reasons": []}';
+    const content = '{"result": "pass", "broken": []}';
     return new Response(JSON.stringify({ model: "fake/model", choices: [{ message: { content } }] }));
   });
   return () => calls;
@@ -116,7 +116,7 @@ test("a valid key gives 200 and the row records which key made it", async () => 
 
   const res = await post(anna.headers);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { result: "pass", reasons: [] });
+  assert.deepEqual(await res.json(), { result: "pass", reasons: [], broken: [] });
   const { rows } = await pool.query(
     "SELECT api_keys.name FROM checks JOIN api_keys ON api_keys.id = checks.api_key_id WHERE api_keys.name = $1",
     [anna.name],

@@ -8,6 +8,11 @@ const UNIQUE_VIOLATION = "23505";
 
 export type ApiKey = { id: string; name: string; dailyLimit: number };
 
+// The web page's own row, made by migration 006. All visitors share its daily limit; it never has a real key.
+export const WEBSITE_KEY_NAME = "website";
+// Not a SHA-256 hex string, so findActiveKey can never match it.
+const WEBSITE_KEY_HASH = "website:no-key";
+
 // A problem the person running a key command can fix; the CLI prints just the message.
 export class KeyError extends Error {
   override name = "KeyError";
@@ -33,7 +38,15 @@ async function insertKey(db: pg.Pool | pg.PoolClient, name: string, dailyLimit?:
   return key;
 }
 
+// The website's name can never get a real key, or that key would use the web page's limit.
+function refuseWebsiteName(name: string): void {
+  if (name === WEBSITE_KEY_NAME) {
+    throw new KeyError(`"${WEBSITE_KEY_NAME}" is reserved for the web page and can't have a key.`);
+  }
+}
+
 export async function createKey(name: string, dailyLimit?: number): Promise<string> {
+  refuseWebsiteName(name);
   try {
     return await insertKey(pool, name, dailyLimit);
   } catch (err) {
@@ -47,6 +60,7 @@ export async function createKey(name: string, dailyLimit?: number): Promise<stri
 
 // Revokes the active key and creates its replacement with the same limit, in one transaction.
 export async function rotateKey(name: string): Promise<string> {
+  refuseWebsiteName(name);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -71,6 +85,16 @@ export async function findActiveKey(key: string): Promise<ApiKey | null> {
   const { rows } = await pool.query<{ id: string; name: string; daily_limit: number }>(
     "SELECT id, name, daily_limit FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL",
     [hashKey(key)],
+  );
+  const row = rows[0];
+  return row ? { id: row.id, name: row.name, dailyLimit: row.daily_limit } : null;
+}
+
+// The web page's row, or null if migration 006 hasn't run (or the row was revoked).
+export async function loadWebsiteKey(): Promise<ApiKey | null> {
+  const { rows } = await pool.query<{ id: string; name: string; daily_limit: number }>(
+    "SELECT id, name, daily_limit FROM api_keys WHERE name = $1 AND key_hash = $2 AND revoked_at IS NULL",
+    [WEBSITE_KEY_NAME, WEBSITE_KEY_HASH],
   );
   const row = rows[0];
   return row ? { id: row.id, name: row.name, dailyLimit: row.daily_limit } : null;

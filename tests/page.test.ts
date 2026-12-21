@@ -27,8 +27,50 @@ test("GET / serves the web page", async () => {
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type") ?? "", /^text\/html/);
   const html = await res.text();
-  assert.match(html, /<title>ai-output-checker: check AI text against your own rules<\/title>/);
+  assert.match(html, /<title>Check text against your own rules \| ai-output-checker<\/title>/);
   assert.match(html, /<script src="\/app\.js" defer><\/script>/);
+});
+
+test("the page has exactly one h1", async () => {
+  const html = await (await fetch(`${baseUrl}/`)).text();
+  assert.deepEqual(html.match(/<h1\b[^>]*>.*?<\/h1>/gs), ['<h1 class="title">Check your text against your own rules</h1>']);
+});
+
+test("the head has the canonical link and the Google verification line", async () => {
+  const html = await (await fetch(`${baseUrl}/`)).text();
+  const head = html.slice(0, html.indexOf("</head>"));
+  assert.deepEqual(head.match(/<link rel="canonical"[^>]*>/g), ['<link rel="canonical" href="https://ai-output-checker.vercel.app/">']);
+  // Google checks this line again from time to time: without it the site loses its Search Console access.
+  const line = '<meta name="google-site-verification" content="NSVdt7DYUrTrPvfT1JjVBPFEjgTxC-Q7JG34D-s1hIk" />';
+  assert.ok(head.split("\n").includes(line), "the google-site-verification line is missing or changed");
+});
+
+test("the description is the same in the normal, og: and twitter: tags", async () => {
+  const html = await (await fetch(`${baseUrl}/`)).text();
+  const description =
+    "Paste an ad or any text, write your rules in plain words, and see which rules it breaks and the exact words that break them. Free, no login needed.";
+  for (const tag of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
+    const found = [...html.matchAll(new RegExp(`<meta ${tag} content="([^"]*)">`, "g"))].map((m) => m[1]);
+    assert.deepEqual(found, [description], tag);
+  }
+});
+
+test("GET /robots.txt allows everything and names the sitemap", async () => {
+  const res = await fetch(`${baseUrl}/robots.txt`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /^text\/plain/);
+  const text = await res.text();
+  assert.match(text, /^User-agent: \*$/m);
+  assert.doesNotMatch(text, /^Disallow:/im);
+  assert.match(text, /^Sitemap: https:\/\/ai-output-checker\.vercel\.app\/sitemap\.xml$/m);
+});
+
+test("GET /sitemap.xml holds the one URL", async () => {
+  const res = await fetch(`${baseUrl}/sitemap.xml`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /^(application|text)\/xml/);
+  const xml = await res.text();
+  assert.deepEqual([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]), ["https://ai-output-checker.vercel.app/"]);
 });
 
 test("the page's files are served with their types", async () => {

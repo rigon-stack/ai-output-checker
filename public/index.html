@@ -3,23 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ai-output-checker: check AI text against your own rules</title>
-<meta name="description" content="Write the rules in plain words. Get pass or flag, with the reasons.">
+<!-- Proves to Google Search Console who owns the site. Never remove the next line. -->
+<meta name="google-site-verification" content="NSVdt7DYUrTrPvfT1JjVBPFEjgTxC-Q7JG34D-s1hIk" />
+<title>Check text against your own rules | ai-output-checker</title>
+<meta name="description" content="Paste an ad or any text, write your rules in plain words, and see which rules it breaks and the exact words that break them. Free, no login needed.">
+<link rel="canonical" href="https://ai-output-checker.vercel.app/">
 <link rel="icon" href="/icon-32.png" sizes="32x32" type="image/png">
 <link rel="icon" href="/icon-16.png" sizes="16x16" type="image/png">
 <link rel="icon" href="/icon.svg" sizes="any" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="ai-output-checker">
 <meta property="og:url" content="https://ai-output-checker.vercel.app/">
-<meta property="og:title" content="ai-output-checker: check AI text against your own rules">
-<meta property="og:description" content="Write the rules in plain words. Get pass or flag, with the reasons.">
+<meta property="og:title" content="Check text against your own rules | ai-output-checker">
+<meta property="og:description" content="Paste an ad or any text, write your rules in plain words, and see which rules it breaks and the exact words that break them. Free, no login needed.">
 <meta property="og:image" content="https://ai-output-checker.vercel.app/link-preview.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Check AI text against your own rules. Lose 10 kg in a week, guaranteed! Promises guaranteed weight loss results">
+<meta property="og:image:alt" content="Check your text against your own rules. Lose 10 kg in a week, guaranteed! Promises guaranteed weight loss results">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="ai-output-checker: check AI text against your own rules">
-<meta name="twitter:description" content="Write the rules in plain words. Get pass or flag, with the reasons.">
+<meta name="twitter:title" content="Check text against your own rules | ai-output-checker">
+<meta name="twitter:description" content="Paste an ad or any text, write your rules in plain words, and see which rules it breaks and the exact words that break them. Free, no login needed.">
 <meta name="twitter:image" content="https://ai-output-checker.vercel.app/link-preview.png">
 <link rel="preload" href="/fonts/courier-prime-700-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/fonts/libre-franklin-400-700-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -41,8 +45,8 @@
 <div id="views" class="views-wrap">
 <main id="normal" class="normal">
 <section class="intro">
-<h1 class="title">Check AI text against your own rules</h1>
-<p class="lead">Write the rules in plain words. Get pass or flag, with the reasons.</p>
+<h1 class="title">Check your text against your own rules</h1>
+<p class="lead">Write the rules in plain words. See which ones your text breaks, and the exact words to fix.</p>
 <noscript><p class="nojs">Checking needs JavaScript. You can still use the API from your code.</p></noscript>
 <div class="js-only">
 <div class="fields">
@@ -68,18 +72,36 @@
 <div class="counter-wrap"><p id="counter" class="counter"></p></div>
 </section>
 <section class="code-sec">
+<div class="code-head"><h2 class="code-title">A first check before the lawyer</h2></div>
+<div class="code-body"><p class="sec-text">Ads go back and forth: you can say this, you can't say that. Paste the ad, add the rules you already know, and fix the obvious problems first.</p>
+<p class="sec-text">This is an AI check. It doesn't know the law, it can miss things, and it isn't legal advice.</p></div>
+</section>
+<section class="code-sec">
+<div class="code-head"><h2 class="code-title">What else you can check</h2></div>
+<div class="code-body"><ul class="sec-list">
+<li class="sec-text">Support replies: no promises you can't keep</li>
+<li class="sec-text">Product text: no claims you can't prove</li>
+<li class="sec-text">Text from ChatGPT or Claude: did it follow your instructions?</li>
+</ul></div>
+</section>
+<section class="code-sec">
 <div class="code-head"><h2 class="code-title">Use it from your code</h2><button type="button" class="copy js-only">Copy</button></div>
-<div class="code-body"><pre class="code" id="curl">curl https://ai-output-checker.vercel.app/check \
+<div class="code-body"><p class="sec-text">Check your AI's reply before a user sees it.</p>
+<pre class="code" id="curl">curl https://ai-output-checker.vercel.app/check \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"text": "Lose 10 kg in a week, guaranteed!",
        "rules": ["Must not promise guaranteed results"]}'</pre>
 <p class="code-note">The page works without a key. Calling the API from your code needs one.</p></div>
 </section>
+<section class="code-sec">
+<div class="code-head"><h2 class="code-title">Does it tell me if AI wrote a text?</h2></div>
+<div class="code-body"><p class="sec-text">No. It only checks the text against the rules you write.</p></div>
+</section>
 </main>
 <main id="cli" class="cli js-only">
-<h1 class="cli-title">Check AI text against your own rules</h1>
-<p class="cli-lead">Write the rules in plain words. Get pass or flag, with the reasons.</p>
+<h2 class="cli-title">Check your text against your own rules</h2>
+<p class="cli-lead">Write the rules in plain words. See which ones your text breaks, and the exact words to fix.</p>
 <div id="term" class="term">
 <div id="log" class="log" role="log" aria-label="Output"></div>
 <div id="prompt" class="prompt"><span class="dollar" aria-hidden="true">$</span><textarea id="cmd" rows="1" aria-label="Command" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea></div>

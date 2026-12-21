@@ -71,32 +71,58 @@
 <div id="band-body"></div>
 <div class="counter-wrap"><p id="counter" class="counter"></p></div>
 </section>
-<section class="code-sec">
-<div class="code-head"><h2 class="code-title">A first check before the lawyer</h2></div>
-<div class="code-body"><p class="sec-text">Ads go back and forth: you can say this, you can't say that. Paste the ad, add the rules you already know, and fix the obvious problems first.</p>
-<p class="sec-text">This is an AI check. It doesn't know the law, it can miss things, and it isn't legal advice.</p></div>
+<section class="wrap story">
+<h2 class="story-title">A first check before the lawyer</h2>
+<div>
+<p class="story-text">Ads go back and forth: you can say this, you can't say that. Paste the ad, add the rules you already know, and fix the obvious problems first.</p>
+<p class="story-note">This is an AI check. It doesn't know the law, it can miss things, and it isn't legal advice.</p>
+</div>
 </section>
-<section class="code-sec">
-<div class="code-head"><h2 class="code-title">What else you can check</h2></div>
-<div class="code-body"><ul class="sec-list">
-<li class="sec-text">Support replies: no promises you can't keep</li>
-<li class="sec-text">Product text: no claims you can't prove</li>
-<li class="sec-text">Text from ChatGPT or Claude: did it follow your instructions?</li>
-</ul></div>
+<section class="wrap drafts-sec" aria-label="Example: one ad in three drafts">
+<ol class="drafts">
+<li class="draft">
+<div class="draft-head"><span class="draft-name">Draft <span class="draft-num"><svg class="pencil-mark" aria-hidden="true" width="30" height="28" viewBox="0 0 30 28"><path d="M19.5 3.3C12 1 3.5 5 2.6 12.6 1.8 20 8.5 25.8 16 25.3c7-.5 12-5.6 11.6-12.2C27.2 6.8 21.5 2.6 14.2 3.4"/></svg><span>1</span></span></span><span class="draft-verdict">Flag</span></div>
+<p class="draft-text">Lose 10 kg in a week, <span class="draft-mark">guaranteed</span>!</p>
+<div class="draft-note"><p class="draft-why">Promises guaranteed results</p><p class="draft-rule">Rule: Must not promise guaranteed results</p></div>
+</li>
+<li class="draft">
+<div class="draft-head"><span class="draft-name">Draft <span class="draft-num"><svg class="pencil-mark" aria-hidden="true" width="30" height="28" viewBox="0 0 30 28"><path d="M19.5 3.3C12 1 3.5 5 2.6 12.6 1.8 20 8.5 25.8 16 25.3c7-.5 12-5.6 11.6-12.2C27.2 6.8 21.5 2.6 14.2 3.4"/></svg><span>2</span></span></span><span class="draft-verdict">Flag</span></div>
+<p class="draft-text">Lose <span class="draft-mark">10 kg in a week</span>!</p>
+<div class="draft-note"><p class="draft-why">Promises how much weight you lose</p><p class="draft-rule">Rule: Must not promise an amount of weight</p></div>
+</li>
+<li class="draft draft-pass">
+<div class="draft-head"><span class="draft-name">Draft <span class="draft-num"><svg class="pencil-mark" aria-hidden="true" width="30" height="28" viewBox="0 0 30 28"><path d="M19.5 3.3C12 1 3.5 5 2.6 12.6 1.8 20 8.5 25.8 16 25.3c7-.5 12-5.6 11.6-12.2C27.2 6.8 21.5 2.6 14.2 3.4"/></svg><span>3</span></span></span><span class="draft-verdict">Pass</span></div>
+<p class="draft-text">A weight loss plan made for you.</p>
+<div class="draft-note"><p class="draft-why">No broken rules found</p><p class="draft-rule"><svg class="pencil-mark" aria-hidden="true" width="24" height="14" viewBox="0 0 24 14"><path d="M1.5 7.6C8 6.5 14 6.6 21.5 7M16 2.2c1.7 2 3.5 3.5 5.7 4.8-2.3 1.2-4.2 2.7-5.9 5"/></svg>Now it can go to the lawyer.</p></div>
+</li>
+</ol>
 </section>
-<section class="code-sec">
-<div class="code-head"><h2 class="code-title">Use it from your code</h2><button type="button" class="copy js-only">Copy</button></div>
-<div class="code-body"><p class="sec-text">Check your AI's reply before a user sees it.</p>
+<section class="wrap uses-sec">
+<h2 class="low-title">What else you can check</h2>
+<ul class="uses">
+<li class="use"><svg class="pencil-mark use-mark" aria-hidden="true" width="22" height="22" viewBox="0 0 22 22"><path d="M3.5 12.2c1.7 1.5 3 3.2 4.2 5.3C10 11.9 13.3 7.3 18.6 3.6"/></svg><h3 class="use-name">Support replies</h3><p class="use-text">No promises you can't keep</p></li>
+<li class="use"><svg class="pencil-mark use-mark" aria-hidden="true" width="22" height="22" viewBox="0 0 22 22"><path d="M3.5 12.2c1.7 1.5 3 3.2 4.2 5.3C10 11.9 13.3 7.3 18.6 3.6"/></svg><h3 class="use-name">Product text</h3><p class="use-text">No claims you can't prove</p></li>
+<li class="use"><svg class="pencil-mark use-mark" aria-hidden="true" width="22" height="22" viewBox="0 0 22 22"><path d="M3.5 12.2c1.7 1.5 3 3.2 4.2 5.3C10 11.9 13.3 7.3 18.6 3.6"/></svg><h3 class="use-name">Text from ChatGPT or Claude</h3><p class="use-text">Did it follow your instructions?</p></li>
+</ul>
+</section>
+<section class="code-band">
+<div class="wrap code-grid">
+<div class="code-head">
+<h2 class="low-title">Use it from your code</h2>
+<p class="code-text">Check your AI's reply before a user sees it.</p>
+<p class="code-note">The page works without a key. Calling the API from your code needs one.</p>
+<button type="button" class="copy js-only">Copy</button>
+</div>
 <pre class="code" id="curl">curl https://ai-output-checker.vercel.app/check \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"text": "Lose 10 kg in a week, guaranteed!",
        "rules": ["Must not promise guaranteed results"]}'</pre>
-<p class="code-note">The page works without a key. Calling the API from your code needs one.</p></div>
+</div>
 </section>
-<section class="code-sec">
-<div class="code-head"><h2 class="code-title">Does it tell me if AI wrote a text?</h2></div>
-<div class="code-body"><p class="sec-text">No. It only checks the text against the rules you write.</p></div>
+<section class="wrap ask">
+<h2 class="ask-q">Does it tell me if AI wrote a text?</h2>
+<p class="ask-a">No. It only checks the text against the rules you write.</p>
 </section>
 </main>
 <main id="cli" class="cli js-only">

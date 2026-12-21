@@ -73,6 +73,33 @@ test("GET /sitemap.xml holds the one URL", async () => {
   assert.deepEqual([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]), ["https://ai-output-checker.vercel.app/"]);
 });
 
+test("the page has no inline styles: the security header would drop them silently", async () => {
+  const html = await readFile(new URL("index.html", PUBLIC), "utf8");
+  assert.doesNotMatch(html, /\sstyle\s*=/i);
+  assert.doesNotMatch(html, /<style/i);
+});
+
+test("the Copy button is inside code-head, where app.js looks for it", async () => {
+  const html = await readFile(new URL("index.html", PUBLIC), "utf8");
+  // code-head holds no other div, so its first closing tag is its own.
+  const heads = [...html.matchAll(/<div class="code-head">(.*?)<\/div>/gs)].map((m) => m[1]);
+  assert.equal(heads.length, 1);
+  const head = heads[0] ?? "";
+  assert.doesNotMatch(head, /<div/);
+  assert.match(head, /<button type="button" class="copy js-only">Copy<\/button>/);
+  const js = await readFile(new URL("app.js", PUBLIC), "utf8");
+  assert.ok(js.includes("querySelectorAll('.code-head .copy')"));
+});
+
+test("the three drafts are Flag, Flag, Pass", async () => {
+  const html = await readFile(new URL("index.html", PUBLIC), "utf8");
+  const drafts = html.match(/<li class="draft[^"]*">.*?<\/li>/gs) ?? [];
+  assert.deepEqual(
+    drafts.map((d) => /<span class="draft-verdict">(.*?)<\/span>/.exec(d)?.[1]),
+    ["Flag", "Flag", "Pass"],
+  );
+});
+
 test("the page's files are served with their types", async () => {
   for (const [path, type] of [
     ["/styles.css", /^text\/css/],

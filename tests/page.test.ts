@@ -5,6 +5,7 @@ import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
+import * as limits from "../src/limits.js";
 
 let server: Server;
 let baseUrl: string;
@@ -28,7 +29,7 @@ test("GET / serves the web page", async () => {
   assert.match(res.headers.get("content-type") ?? "", /^text\/html/);
   const html = await res.text();
   assert.match(html, /<title>Check text against your own rules \| ai-output-checker<\/title>/);
-  assert.match(html, /<script src="\/app\.js" defer><\/script>/);
+  assert.match(html, /<script src="\/app\.js" type="module"><\/script>/);
 });
 
 test("the page has exactly one h1", async () => {
@@ -65,30 +66,64 @@ test("GET /robots.txt allows everything and names the sitemap", async () => {
   assert.match(text, /^Sitemap: https:\/\/ai-output-checker\.vercel\.app\/sitemap\.xml$/m);
 });
 
-test("GET /sitemap.xml holds the one URL", async () => {
+test("GET /sitemap.xml holds the three pages", async () => {
   const res = await fetch(`${baseUrl}/sitemap.xml`);
   assert.equal(res.status, 200);
   assert.match(res.headers.get("content-type") ?? "", /^(application|text)\/xml/);
   const xml = await res.text();
-  assert.deepEqual([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]), ["https://ai-output-checker.vercel.app/"]);
+  assert.deepEqual([...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map((m) => m[1]), ["", "privacy", "terms"].map((p) => `https://ai-output-checker.vercel.app/${p}`));
 });
 
-test("the page has no inline styles: the security header would drop them silently", async () => {
-  const html = await readFile(new URL("index.html", PUBLIC), "utf8");
-  assert.doesNotMatch(html, /\sstyle\s*=/i);
-  assert.doesNotMatch(html, /<style/i);
+test("no page has inline styles, scripts or handlers: the security header would drop them silently", async () => {
+  for (const file of ["index.html", "privacy.html", "terms.html"]) {
+    const html = await readFile(new URL(file, PUBLIC), "utf8");
+    assert.doesNotMatch(html, /\sstyle\s*=/i, file);
+    assert.doesNotMatch(html, /<style/i, file);
+    assert.doesNotMatch(html, /\son[a-z]+\s*=/i, file);
+    assert.doesNotMatch(html, /<script(?![^>]*\ssrc=)/i, file);
+  }
 });
 
-test("the Copy button is inside code-head, where app.js looks for it", async () => {
+test("/privacy and /terms: headers, title, canonical link, links, and nothing left to fill in", async () => {
+  const home = await fetch(`${baseUrl}/`);
+  await home.arrayBuffer();
+  const security = ["content-security-policy", "x-content-type-options", "referrer-policy", "x-frame-options", "cross-origin-opener-policy", "permissions-policy"];
+  for (const name of security) assert.ok(home.headers.get(name), name);
+  for (const [path, title, other] of [["/privacy", "Privacy", "/terms"], ["/terms", "Terms", "/privacy"]] as const) {
+    const res = await fetch(baseUrl + path);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") ?? "", /^text\/html/);
+    for (const name of security) assert.equal(res.headers.get(name), home.headers.get(name), `${path} ${name}`);
+    const html = await res.text();
+    assert.ok(html.includes(`<title>${title} | ai-output-checker</title>`));
+    assert.ok(html.includes(`<link rel="canonical" href="https://ai-output-checker.vercel.app${path}">`));
+    assert.match(html, /<meta name="description" content="[^"]{50,160}">/);
+    assert.equal(html.match(/<h1\b/g)?.length, 1);
+    assert.match(html, /<time datetime="\d{4}-\d\d-\d\d">/);
+    assert.ok(html.includes('href="mailto:aioutputchecker@gmail.com"') && html.includes('<a class="name" href="/"') && html.includes(`<a href="${other}">`));
+    assert.doesNotMatch(html, /\{\{|\}\}|\.dc\.html|TODO|lorem|\[[A-Z]/i);
+  }
+  const main = await readFile(new URL("index.html", PUBLIC), "utf8");
+  assert.ok(main.includes('<a href="/privacy">Privacy</a><a href="/terms">Terms</a>'));
+});
+
+test("vercel.json sends every page the same Content Security Policy, with and without .html", async () => {
+  const { headers } = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8")) as { headers: { source: string; headers: { key: string; value: string }[] }[] };
+  const pages = headers.filter((h) => h.source !== "/(.*)");
+  assert.deepEqual(pages.map((h) => h.source).sort(), ["/", "/index.html", "/privacy", "/privacy.html", "/terms", "/terms.html"]);
+  assert.equal(new Set(pages.map((h) => JSON.stringify(h.headers))).size, 1);
+});
+
+test("the page counts with the same limits as the API", async () => {
+  const flow = await import(new URL("flow.js", PUBLIC).href);
+  assert.deepEqual(
+    [flow.MAX_TEXT, flow.MAX_RULES, flow.MAX_RULE, flow.CHECKS_PER_MINUTE, flow.MAX_MESSAGE, flow.MAX_EMAIL],
+    [limits.MAX_TEXT_CHARS, limits.MAX_RULES, limits.MAX_RULE_CHARS, limits.speedLimit.perMinute, limits.MAX_MESSAGE_CHARS, limits.MAX_EMAIL_CHARS],
+  );
+  for (const text of ["", "abc", "😀é", "e\u0301", "\ud83d"]) assert.equal(flow.charCount(text), limits.charCount(text));
   const html = await readFile(new URL("index.html", PUBLIC), "utf8");
-  // code-head holds no other div, so its first closing tag is its own.
-  const heads = [...html.matchAll(/<div class="code-head">(.*?)<\/div>/gs)].map((m) => m[1]);
-  assert.equal(heads.length, 1);
-  const head = heads[0] ?? "";
-  assert.doesNotMatch(head, /<div/);
-  assert.match(head, /<button type="button" class="copy js-only">Copy<\/button>/);
-  const js = await readFile(new URL("app.js", PUBLIC), "utf8");
-  assert.ok(js.includes("querySelectorAll('.code-head .copy')"));
+  const topics = [...html.matchAll(/name="topic" value="(\w+)"/g)].map((m) => m[1]);
+  assert.deepEqual(topics.sort(), [...limits.FEEDBACK_TOPICS].sort());
 });
 
 test("the three drafts are Flag, Flag, Pass", async () => {
@@ -104,6 +139,7 @@ test("the page's files are served with their types", async () => {
   for (const [path, type] of [
     ["/styles.css", /^text\/css/],
     ["/app.js", /javascript/],
+    ["/flow.js", /javascript/],
     ["/fonts/courier-prime-700-latin.woff2", /^font\/woff2/],
     ["/icon.svg", /^image\/svg\+xml/],
   ] as const) {
@@ -140,7 +176,7 @@ test("public/ holds no API key: the only key-like text is YOUR_API_KEY", async (
     assert.doesNotMatch(text, /postgres(ql)?:\/\//, `${file} contains a connection string`);
   }
   // The page stores only the theme and the view.
-  const js = await readFile(new URL("app.js", PUBLIC), "utf8");
-  const stored = [...js.matchAll(/storage\.set\('([^']+)'/g)].map((m) => m[1]);
+  const js = (await Promise.all(files.filter((f) => f.endsWith(".js")).map((f) => readFile(new URL(f, PUBLIC), "utf8")))).join("\n");
+  const stored = [...js.matchAll(/(?:storage\.set|setItem)\('([^']+)'/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(stored)].sort(), ["aoc-theme", "aoc-view"]);
 });

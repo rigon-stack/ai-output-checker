@@ -8,6 +8,11 @@ import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
 import { createKey, KeyError, rotateKey } from "../src/keys.js";
+import { speedLimit } from "../src/limits.js";
+
+// The website's checks with OpenRouter. There is no own server here, so it is down and OpenRouter may step in. The speed
+// limit has its own tests (speed-limit.test.ts).
+speedLimit.perMinute = 1_000_000;
 
 let server: Server;
 let baseUrl: string;
@@ -41,14 +46,14 @@ after(async () => {
 const marked = () => MARKER + randomUUID();
 
 function postWeb(body: unknown, raw?: string) {
-  return realFetch(`${baseUrl}/web/check`, {
+  return realFetch(`${baseUrl}/web/checks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: raw ?? JSON.stringify(body),
   });
 }
 
-const check = (text = marked(), rules = ["be nice"]) => postWeb({ text, rules });
+const check = (text = marked(), rules = ["be nice"]) => postWeb({ text, rules, provider: "openrouter" });
 
 type WebBody = { checksLeft: number | null; limit: number | null; resetsAt: string; error?: string } & Record<string, unknown>;
 
@@ -110,7 +115,7 @@ function assertResetsAt(body: WebBody) {
   assert.ok(resetsAt.getTime() > Date.now() && resetsAt.getTime() - Date.now() <= 24 * 3600 * 1000);
 }
 
-test("POST /web/check works without a key, and POST /check still needs one", async () => {
+test("POST /web/checks works without a key, and POST /check still needs one", async () => {
   await allowTotal(100);
   const modelCalls = fakeModel([
     JSON.stringify({ result: "flag", broken: [{ rule: 1, reason: "Promises guaranteed weight loss results", words: "Guaranteed" }] }),
@@ -123,6 +128,10 @@ test("POST /web/check works without a key, and POST /check still needs one", asy
     assert.deepEqual(
       { ...body, resetsAt: undefined },
       {
+        id: null,
+        state: "done",
+        provider: "openrouter",
+        model: "fake/model",
         result: "flag",
         reasons: ["Promises guaranteed weight loss results"],
         broken: [{ rule: 0, reason: "Promises guaranteed weight loss results", words: "guaranteed" }],
@@ -230,7 +239,7 @@ test("checksLeft is right after a success, after a failed call with a retry, and
   });
 });
 
-test("400, 413, 502, 503 and 500 answers of /web/check also carry the checks left", async () => {
+test("400, 413, 502, 503 and 500 answers of /web/checks also carry the checks left", async () => {
   await allowTotal(100);
   mock.method(console, "warn", () => {});
   mock.method(console, "error", () => {});
@@ -246,9 +255,9 @@ test("400, 413, 502, 503 and 500 answers of /web/check also carry the checks lef
     };
     // Rejected input never counts.
     const modelCalls = fakeModel([400, 503, 503]);
-    await expectAnswer(await postWeb({ text: "" , rules: ["r"] }), 400, 10, "invalid_input");
+    await expectAnswer(await postWeb({ text: "" , rules: ["r"], provider: "openrouter" }), 400, 10, "invalid_input");
     await expectAnswer(await postWeb(null, '{"text": '), 400, 10, "invalid_input");
-    await expectAnswer(await postWeb({ text: marked(), rules: Array(21).fill("r") }), 413, 10, "input_too_large");
+    await expectAnswer(await postWeb({ text: marked(), rules: Array(21).fill("r"), provider: "openrouter" }), 413, 10, "input_too_large");
     await expectAnswer(await postWeb(null, JSON.stringify({ text: "x".repeat(101 * 1024), rules: ["r"] })), 413, 10, "input_too_large");
     assert.equal(modelCalls(), 0);
     // A config error counts once; two temporary errors count twice.

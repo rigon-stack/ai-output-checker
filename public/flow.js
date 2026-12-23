@@ -197,6 +197,26 @@ export function createGuard(now) {
   };
 }
 
+/* ---------- the form ---------- */
+
+// Moves the rule typed in the field into the list. Nothing changes when the field is empty or the list is full; a rule
+// that is too long stays in the field.
+export function addTyped({ rules, draft }) {
+  const typed = draft.trim();
+  if (!typed || rules.length >= MAX_RULES) return { rules, draft, tooLong: false };
+  if (charCount(typed) > MAX_RULE) return { rules, draft, tooLong: true };
+  return { rules: rules.concat(typed), draft: '', tooLong: false };
+}
+// What a click on Check reads from the form. A rule that is typed but not added yet counts too.
+// field: where the first problem is, 'text' or 'rule'; null means the check can start.
+export function readForm({ text, rules, draft }) {
+  const added = addTyped({ rules, draft }), read = text.trim();
+  const textMsg = read ? null : TEXT.needText;
+  const ruleMsg = added.tooLong ? TEXT.longRule : added.rules.length ? null : TEXT.needRule;
+  const field = textMsg ? 'text' : ruleMsg ? 'rule' : textCount(read).over ? 'text' : null;
+  return { text: read, rules: added.rules, draft: added.draft, textMsg, ruleMsg, field };
+}
+
 /* ---------- requests ---------- */
 
 const isObject = (x) => typeof x === 'object' && x !== null && !Array.isArray(x);

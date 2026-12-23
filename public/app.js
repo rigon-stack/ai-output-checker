@@ -2,7 +2,7 @@
 // file draws it. Everything a visitor types and everything the API returns is put in the page as text (textContent and
 // text nodes), never as HTML.
 import { HELP, command, parse } from './cli.js';
-import { MAX_RULE, MAX_RULES, TEXT, banner, charCount, checkAction, createFlow, createGuard, feedbackProblem, lines, notice, resultOf, ruleCount, sendFeedback, textCount } from './flow.js';
+import { MAX_RULES, TEXT, addTyped, banner, checkAction, createFlow, createGuard, feedbackProblem, lines, notice, readForm, resultOf, ruleCount, sendFeedback, textCount } from './flow.js';
 import { startTheme } from './theme-buttons.js';
 
 const root = document.documentElement;
@@ -618,13 +618,9 @@ function press(does, place) {
   const st = state;
   if (does === 'leave') { flow.leave(); return; }
   if (isBusy(st) || !does || !guard.ready(place, does)) return;
-  const text = st.text.trim();
-  if (!text || !st.rules.length) {
-    setState({ textMsg: text ? null : TEXT.needText, ruleMsg: st.rules.length ? null : TEXT.needRule }, () => goTo(text ? el.rule : el.text));
-    return;
-  }
-  if (textCount(text).over) { goTo(el.text); return; }
-  start({ text, rules: st.rules, noSave: st.noSave, openRouter: does === 'or' });
+  const { text, rules, draft, textMsg, ruleMsg, field } = readForm(st);
+  if (field) { setState({ rules, draft, textMsg, ruleMsg }, () => goTo(field === 'text' ? el.text : el.rule)); return; }
+  start({ text, rules, noSave: st.noSave, openRouter: does === 'or' }, { draft });
 }
 function explain() {
   if (state.phase !== 'missed') return;
@@ -668,10 +664,10 @@ function pick(k) {
 
 const ruleMsgAfter = (st, rules) => (st.ruleMsg && !rules.length ? TEXT.needRule : null);
 function addRule() {
-  const d = state.draft.trim();
-  if (!d || isBusy(state) || state.rules.length >= MAX_RULES) return;
-  if (charCount(d) > MAX_RULE) { setState({ ruleMsg: TEXT.longRule }, () => goTo(el.rule)); return; }
-  setState((st) => ({ rules: st.rules.concat(d), draft: '', ruleMsg: null }));
+  if (isBusy(state)) return;
+  const { rules, draft, tooLong } = addTyped(state);
+  if (tooLong) setState({ ruleMsg: TEXT.longRule }, () => goTo(el.rule));
+  else if (rules !== state.rules) setState({ rules, draft, ruleMsg: null });
 }
 function removeRule(i) {
   setState((st) => { const rules = st.rules.filter((_, j) => j !== i); return { rules, ruleMsg: ruleMsgAfter(st, rules) }; });

@@ -543,6 +543,42 @@ test("characters and rules left", () => {
   assert.deepEqual([F.ruleCount(0), F.ruleCount(7), F.ruleCount(8)], ["8 rules left", "1 rule left", "0 rules left"]);
 });
 
+test("a rule that is typed but not added counts for a check, on our server and with OpenRouter", async () => {
+  const form = { text: " Lose 10 kg now, guaranteed. ", rules: ["no kg"], draft: "  no guarantees " };
+  const read = F.readForm(form);
+  assert.deepEqual(read, { text: "Lose 10 kg now, guaranteed.", rules: ["no kg", "no guarantees"], draft: "", textMsg: null, ruleMsg: null, field: null });
+  assert.deepEqual(form.rules, ["no kg"]);
+  for (const [way, provider] of [["check", "own"], ["withOpenRouter", "openrouter"]] as const) {
+    const s = new Sim();
+    s.flow[way]({ text: read.text, rules: read.rules, noSave: false });
+    await s.tick(0);
+    const post = s.sent.find((r) => r.method === "POST");
+    assert.deepEqual([post?.body?.provider, post?.body?.rules], [provider, ["no kg", "no guarantees"]]);
+  }
+  // It can be the only rule, and it moves to the list even when the text is what's missing.
+  assert.deepEqual(F.readForm({ text: "a", rules: [], draft: "one" }), { text: "a", rules: ["one"], draft: "", textMsg: null, ruleMsg: null, field: null });
+  assert.deepEqual(F.readForm({ text: " ", rules: [], draft: "one" }), { text: "", rules: ["one"], draft: "", textMsg: F.TEXT.needText, ruleMsg: null, field: "text" });
+});
+
+test("a typed rule over 500 characters stops the check and stays in the field", () => {
+  const long = "😀".repeat(501), fits = "😀".repeat(500);
+  assert.deepEqual(F.readForm({ text: "a", rules: ["one"], draft: long }), { text: "a", rules: ["one"], draft: long, textMsg: null, ruleMsg: F.TEXT.longRule, field: "rule" });
+  assert.deepEqual(F.readForm({ text: "a", rules: ["one"], draft: ` ${fits} ` }).rules, ["one", fits]);
+});
+
+test("an empty rule field, or only spaces, changes nothing", () => {
+  for (const draft of ["", "   "]) {
+    assert.deepEqual(F.readForm({ text: "a", rules: ["one"], draft }), { text: "a", rules: ["one"], draft, textMsg: null, ruleMsg: null, field: null });
+    assert.deepEqual(F.readForm({ text: "a", rules: [], draft }), { text: "a", rules: [], draft, textMsg: null, ruleMsg: F.TEXT.needRule, field: "rule" });
+  }
+});
+
+test("a typed rule can be the 8th, never the 9th", () => {
+  const seven = Array.from({ length: 7 }, (_, i) => `rule ${i}`);
+  assert.deepEqual(F.addTyped({ rules: seven, draft: "last" }), { rules: [...seven, "last"], draft: "", tooLong: false });
+  assert.deepEqual(F.addTyped({ rules: [...seven, "last"], draft: "more" }), { rules: [...seven, "last"], draft: "more", tooLong: false });
+});
+
 test("the result keeps every letter of the text and treats code as text", () => {
   const text = "<script>alert(1)</script> Lose 10 kg <b>now</b>";
   const r = F.resultOf(text, ["no <i>code</i>", "no kg"], { result: "flag", broken: [{ rule: 0, reason: "<img src=x>", words: "<script>alert(1)</script>" }, { rule: 1, reason: null, words: null }] });

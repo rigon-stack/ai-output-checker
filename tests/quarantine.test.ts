@@ -6,6 +6,9 @@ import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
 import { createTestKey, removeTestKeys, type TestKey } from "./helpers.js";
+import { speedLimit } from "../src/limits.js";
+// These tests are about the OpenRouter backup and its daily limits, not the speed limit.
+speedLimit.perMinute = 1_000_000;
 
 let server: Server;
 let baseUrl: string;
@@ -58,7 +61,7 @@ async function postCheck(text: string) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...testKey.headers },
-    body: JSON.stringify({ text, rules: ["be nice"] }),
+    body: JSON.stringify({ text, rules: ["be nice"], allow_backup: true }),
   });
 }
 

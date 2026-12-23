@@ -6,6 +6,9 @@ import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
 import { createTestKey, mockReservationQueries, removeTestKeys, type TestKey } from "./helpers.js";
+import { speedLimit } from "../src/limits.js";
+// These tests are about the OpenRouter backup and its daily limits, not the speed limit.
+speedLimit.perMinute = 1_000_000;
 
 let server: Server;
 let baseUrl: string;
@@ -37,7 +40,7 @@ function post(key: TestKey, text = "strict-limits-test", rules = ["be nice"]) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...key.headers },
-    body: JSON.stringify({ text, rules }),
+    body: JSON.stringify({ text, rules, allow_backup: true }),
   });
 }
 
@@ -61,7 +64,7 @@ const slowReply = () => new Promise<Response>((resolve) => setTimeout(() => reso
 
 async function totalToday(): Promise<number> {
   const { rows } = await pool.query<{ count: number }>(
-    "SELECT count(*)::int AS count FROM checks WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+    "SELECT count(*)::int AS count FROM checks WHERE provider = 'openrouter' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
   );
   return rows[0]!.count;
 }

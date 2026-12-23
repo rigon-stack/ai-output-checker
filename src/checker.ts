@@ -90,8 +90,9 @@ function readModelReply(value: unknown, ruleCount: number): ModelReply {
 // checked text, which is validated), so they are replaced rather than rejected.
 const UNSTORABLE = /[\0\p{Surrogate}]/gu;
 
-// Trims the reason and cuts it to MAX_REASON_CHARS code points, ending in "…" when cut.
-function cleanReason(reason: string): string {
+// Trims the reason and cuts it to MAX_REASON_CHARS code points, ending in "…" when cut. Also used for the
+// reasons from our own server.
+export function cleanReason(reason: string): string {
   const chars = Array.from(reason.trim().replace(UNSTORABLE, "\uFFFD"));
   return chars.length <= MAX_REASON_CHARS ? chars.join("") : chars.slice(0, MAX_REASON_CHARS - 1).join("") + "…";
 }

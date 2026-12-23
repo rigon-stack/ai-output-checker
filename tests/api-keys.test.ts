@@ -8,6 +8,9 @@ import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
 import { rotateKey } from "../src/keys.js";
 import { bearer, createTestKey, removeTestKeys, testName } from "./helpers.js";
+import { speedLimit } from "../src/limits.js";
+// These tests are about the OpenRouter backup and its daily limits, not the speed limit.
+speedLimit.perMinute = 1_000_000;
 
 let server: Server;
 let baseUrl: string;
@@ -33,7 +36,7 @@ after(async () => {
   await pool.end();
 });
 
-function post(headers: Record<string, string>, body = JSON.stringify({ text: "api-keys-test", rules: ["be nice"] })) {
+function post(headers: Record<string, string>, body = JSON.stringify({ text: "api-keys-test", rules: ["be nice"], allow_backup: true })) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...headers },
@@ -56,7 +59,7 @@ function fakeOpenRouter(statuses: number[] = []) {
 
 async function totalToday(): Promise<number> {
   const { rows } = await pool.query<{ count: number }>(
-    "SELECT count(*)::int AS count FROM checks WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+    "SELECT count(*)::int AS count FROM checks WHERE provider = 'openrouter' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
   );
   return rows[0]!.count;
 }
@@ -116,7 +119,7 @@ test("a valid key gives 200 and the row records which key made it", async () => 
 
   const res = await post(anna.headers);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { result: "pass", reasons: [], broken: [] });
+  assert.deepEqual(await res.json(), { result: "pass", reasons: [], broken: [], provider: "openrouter", model: "fake/model" });
   const { rows } = await pool.query(
     "SELECT api_keys.name FROM checks JOIN api_keys ON api_keys.id = checks.api_key_id WHERE api_keys.name = $1",
     [anna.name],

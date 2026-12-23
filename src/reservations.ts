@@ -10,7 +10,10 @@ export type Reservation = { ok: true; checkId: string } | { ok: false; reached: 
 // Any fixed number, as long as every app instance uses the same one.
 const LIMIT_LOCK_ID = 727_001;
 
-const TODAY = "checks.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
+// Only OpenRouter checks count toward the daily limits: they are the backup that costs money and is limited.
+// Checks on our own server have their own line and the speed limit; counting them would use up the backup.
+const TODAY =
+  "checks.provider = 'openrouter' AND checks.created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
 
 // Read on every request so the limit can be changed without a restart (and in tests).
 export function dailyCheckLimit(): number {
@@ -23,7 +26,7 @@ export function nextResetAt(now = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 }
 
-// Checks made today (UTC), whatever their status: by everyone, and by this key's name. The person's count
+// OpenRouter checks made today (UTC), whatever their status: by everyone, and by this key's name. The person's count
 // goes by name across all their keys, so rotating a key doesn't reset it.
 async function countToday(db: pg.Pool | pg.PoolClient, apiKey: ApiKey): Promise<{ all: number; own: number }> {
   const all = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM checks WHERE ${TODAY}`);

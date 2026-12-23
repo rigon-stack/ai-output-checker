@@ -4,21 +4,18 @@ import { requireApiKey } from "./auth.js";
 import { checkText, ModelError, ModelUnavailableError, UnusableReplyError } from "./checker.js";
 import { checkDb, pool } from "./db.js";
 import { loadWebsiteKey, type ApiKey } from "./keys.js";
-import { MAX_BODY_SIZE, validateCheckRequest } from "./limits.js";
+import { send, ownUnavailable, tooManyChecks, type Answer } from "./answers.js";
+import { serverStatus } from "./gate.js";
+import { MAX_BODY_SIZE, validateCheckRequest, type CheckRequest } from "./limits.js";
+import { runForApi } from "./own-checks.js";
 import { checksLeft, nextResetAt, reserveCheck, type ReachedLimit } from "./reservations.js";
+import { personOf, takeStart, visitorOf } from "./speed.js";
+import { explainWebCheck, leaveWebCheck, readWebCheck, startWebCheck } from "./web-checks.js";
 
 export const app = express();
 // Used on the route, after the API key check, so nothing is parsed for a caller without a key.
 // A body over the limit or with broken JSON never reaches the route handler; the error handler turns it into JSON.
 const parseJson = express.json({ limit: MAX_BODY_SIZE });
-
-// A response to send: both routes build one, and /web/check adds the checks left before sending it.
-type Answer = { status: number; headers?: Record<string, string>; body: Record<string, unknown> };
-
-function send(res: Response, { status, headers, body }: Answer): void {
-  if (headers) res.set(headers);
-  res.status(status).json(body);
-}
 
 // Saves an unusable model reply for later inspection. Never throws: a failed insert is only logged,
 // so the model call can carry on (retry or fail) as if nothing happened.
@@ -70,17 +67,21 @@ function dailyLimitReached({ error, limit }: ReachedLimit): Answer {
   };
 }
 
-// The whole check behind both POST routes: validate, reserve, call the model, save the result.
+// The whole check behind POST /web/check: validate, then the OpenRouter check.
 // Validation runs before any limit: a rejected request never writes to the database, counts or calls the model.
 // Model and database errors reject; Express 5 passes them to the error handler.
 async function runCheck(apiKey: ApiKey, requestBody: unknown): Promise<Answer> {
   const validation = validateCheckRequest(requestBody);
-  if (!validation.ok) {
-    const { status, error, message } = validation.error;
-    return { status, body: { error, message } };
-  }
-  const { text, rules } = validation.value;
+  if (!validation.ok) return invalidInput(validation.error);
+  return runOpenRouter(apiKey, validation.value);
+}
 
+function invalidInput({ status, error, message }: { status: number; error: string; message: string }): Answer {
+  return { status, body: { error, message } };
+}
+
+// The check on OpenRouter, with the daily limits: reserve, call the model, save the result. The input is validated.
+async function runOpenRouter(apiKey: ApiKey, { text, rules }: CheckRequest): Promise<Answer> {
   // Daily limits: a pending row is saved before the model is called. A failing reservation becomes a 500.
   const reservation = await reserveCheck(apiKey, text, rules);
   if (!reservation.ok) return dailyLimitReached(reservation.reached);
@@ -107,11 +108,54 @@ async function runCheck(apiKey: ApiKey, requestBody: unknown): Promise<Answer> {
     "UPDATE checks SET status = 'ok', result = $2, reasons = $3, broken = $4, model = $5 WHERE id = $1",
     [checkId, result, JSON.stringify(reasons), JSON.stringify(broken), model],
   );
-  return { status: 200, body: { result, reasons, broken } };
+  return { status: 200, body: { result, reasons, broken, model } };
+}
+
+// POST /check: our own server, or an error. An API caller sees no message before sending, so OpenRouter is used only
+// with allow_backup: true. Order: validate, speed limit, our own server, then the backup.
+async function apiCheck(apiKey: ApiKey, requestBody: unknown, signal: AbortSignal): Promise<Answer> {
+  const validation = validateCheckRequest(requestBody);
+  if (!validation.ok) return invalidInput(validation.error);
+  // Left out means false; anything but true or false (null included) is a mistake worth telling the caller.
+  const allowBackup = (requestBody as Record<string, unknown>).allow_backup;
+  if (allowBackup !== undefined && typeof allowBackup !== "boolean") {
+    return invalidInput({ status: 400, error: "invalid_input", message: "allow_backup must be true or false" });
+  }
+  const { text, rules } = validation.value;
+
+  // Per person (the key's name), so rotating a key or having several doesn't give more.
+  const speed = await takeStart(personOf(apiKey.name));
+  if (!speed.ok) return tooManyChecks(speed.retryAfterSeconds);
+
+  const own = await runForApi(apiKey.id, text, rules, signal);
+  if (own.kind === "answer") {
+    const { result, reasons, broken, model } = own;
+    return {
+      status: 200,
+      // reasons holds only the reasons that exist; a rule whose reason couldn't be made has reason and words null.
+      body: { result, reasons, broken, provider: "own", model },
+    };
+  }
+  // Nobody is listening any more; whatever is sent goes nowhere.
+  if (own.kind === "gone") return { status: 499, body: { error: "client_closed" } };
+  // The gate has dropped the check by now, so it never runs twice.
+  if (allowBackup) {
+    const backup = await runOpenRouter(apiKey, validation.value);
+    return backup.status === 200 ? { ...backup, body: { ...backup.body, provider: "openrouter" } } : backup;
+  }
+  if (own.kind === "busy") return ownUnavailable("busy", own.waitSeconds);
+  if (own.kind === "down") return ownUnavailable("server_down");
+  return ownUnavailable(own.error);
 }
 
 app.post("/check", requireApiKey, parseJson, async (req, res) => {
-  send(res, await runCheck(res.locals.apiKey, req.body));
+  // The caller closing the connection before the answer stops the wait and drops the check on our server.
+  const left = new AbortController();
+  res.on("close", () => {
+    if (!res.writableFinished) left.abort();
+  });
+  const answer = await apiCheck(res.locals.apiKey, req.body, left.signal);
+  if (!left.signal.aborted) send(res, answer);
 });
 
 // The web page's routes need no key: they use the website's row, whose limit all visitors share.
@@ -151,8 +195,8 @@ async function sendWeb(res: Response, answer: Answer): Promise<void> {
   });
 }
 
-// Every error of POST /web/check (bad JSON, model, database, missing website row) gets the same JSON as
-// elsewhere, plus the checks left.
+// Every error of the web routes (bad JSON, model, database, missing website row) gets the same JSON as elsewhere,
+// plus the checks left.
 const webErrorHandler: ErrorRequestHandler = async (err, req, res, next) => {
   if (res.headersSent) {
     next(err);
@@ -161,17 +205,70 @@ const webErrorHandler: ErrorRequestHandler = async (err, req, res, next) => {
   await sendWeb(res, errorResponse(err));
 };
 
+// The OpenRouter answer of /web/check keeps its old shape until the new page replaces this route.
 const webCheck: RequestHandler = async (req, res) => {
-  await sendWeb(res, await runCheck(res.locals.apiKey, req.body));
+  const answer = await runCheck(res.locals.apiKey, req.body);
+  if (answer.status === 200) delete answer.body.model;
+  await sendWeb(res, answer);
 };
 // webErrorHandler is part of this route, so it runs before the catch-all error handler.
 app.post("/web/check", useWebsiteKey, parseJson, webCheck, webErrorHandler);
 
-// What the web page shows on load. Never calls the model and writes nothing.
+// The routes of the new page: start, read, explain again and leave a check. Every answer, errors included, says
+// which provider it is about and is never cached.
+async function sendWebChecks(res: Response, answer: Answer): Promise<void> {
+  res.set("Cache-Control", "no-store");
+  await sendWeb(res, { ...answer, body: { ...answer.body, provider: res.locals.provider ?? null } });
+}
+
+const webChecksErrorHandler: ErrorRequestHandler = async (err, req, res, next) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  await sendWebChecks(res, errorResponse(err));
+};
+
+// The provider is set before anything can fail, so the error answers carry it too.
+const ownProvider: RequestHandler = (req, res, next) => {
+  res.locals.provider = "own";
+  next();
+};
+
+const startCheck: RequestHandler = async (req, res) => {
+  const requested = (req.body as Record<string, unknown> | undefined)?.provider;
+  res.locals.provider = requested === undefined || requested === "own" ? "own" : requested === "openrouter" ? "openrouter" : null;
+  // The backup runs exactly like POST /web/check, with the website's daily limit.
+  const answer = await startWebCheck(res.locals.apiKey, req.body, visitorOf(req), (input) =>
+    runOpenRouter(res.locals.apiKey, input),
+  );
+  await sendWebChecks(res, answer);
+};
+// For one check, by its id: read it, explain it again, leave it.
+const forCheck =
+  (run: (id: string) => Promise<Answer>): RequestHandler =>
+  async (req, res) => {
+    await sendWebChecks(res, await run(String(req.params.id)));
+  };
+
+app.post("/web/checks", useWebsiteKey, parseJson, startCheck, webChecksErrorHandler);
+app.get("/web/checks/:id", ownProvider, useWebsiteKey, forCheck(readWebCheck), webChecksErrorHandler);
+app.post("/web/checks/:id/explain", ownProvider, useWebsiteKey, forCheck(explainWebCheck), webChecksErrorHandler);
+app.delete("/web/checks/:id", ownProvider, useWebsiteKey, forCheck(leaveWebCheck), webChecksErrorHandler);
+
+// What the web page shows on load. Never calls a model and writes nothing. server is our own server: up, busy or
+// down; asking it can't make this route fail.
 app.get("/web/status", async (req, res) => {
   res.set("Cache-Control", "no-store");
   const website = await websiteKey();
-  res.json({ checksLeft: await checksLeft(website), limit: website.dailyLimit, resetsAt: nextResetAt().toISOString() });
+  const [left, server] = await Promise.all([checksLeft(website), serverStatus()]);
+  res.json({
+    checksLeft: left,
+    limit: website.dailyLimit,
+    resetsAt: nextResetAt().toISOString(),
+    server: server.kind,
+    waitSeconds: server.kind === "down" ? null : server.waitSeconds,
+  });
 });
 
 app.get("/health",async (req, res) => {

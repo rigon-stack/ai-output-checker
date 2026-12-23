@@ -1,10 +1,15 @@
-// Input limits for POST /check. All the numbers live here so the validation, the tests and the README agree.
-export const MAX_TEXT_CHARS = 10_000;
+// Input limits for every route. All the numbers live here so the validation, the tests and the README agree.
+// They match the gate's own limits (gate/gate.mjs), so a text we accept is never turned away there.
+export const MAX_TEXT_CHARS = 2_000;
 export const MIN_RULES = 1;
-export const MAX_RULES = 20;
+export const MAX_RULES = 8;
 export const MAX_RULE_CHARS = 500;
 // Passed to express.json(); a bigger body is rejected before it is parsed.
 export const MAX_BODY_SIZE = "100kb";
+
+// The speed limit: checks one visitor (web) or one person (API) may start in one minute. An object, not a constant,
+// only so the tests that are about something else can raise it.
+export const speedLimit = { perMinute: 5 };
 
 export type CheckRequest = { text: string; rules: string[] };
 

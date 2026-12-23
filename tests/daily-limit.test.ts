@@ -6,6 +6,9 @@ import type { AddressInfo } from "node:net";
 import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
 import { createTestKey, mockReservationQueries, removeTestKeys, type TestKey } from "./helpers.js";
+import { speedLimit } from "../src/limits.js";
+// These tests are about the OpenRouter backup and its daily limits, not the speed limit.
+speedLimit.perMinute = 1_000_000;
 
 let server: Server;
 let baseUrl: string;
@@ -37,7 +40,7 @@ function post(text: string) {
   return realFetch(`${baseUrl}/check`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...testKey.headers },
-    body: JSON.stringify({ text, rules: ["be nice"] }),
+    body: JSON.stringify({ text, rules: ["be nice"], allow_backup: true }),
   });
 }
 
@@ -47,8 +50,8 @@ test("over the daily limit: 429 with body and Retry-After, no model call, no row
   const otherQueries: string[] = [];
   const realQuery = pool.query.bind(pool);
   mock.method(pool, "query", async (sql: string, params?: unknown[]) => {
-    // The API key lookup is the one query that runs before the limit.
-    if (sql.includes("FROM api_keys WHERE key_hash")) return realQuery(sql, params);
+    // The API key lookup, the speed limit and the clean-up of own rows run before the daily limit.
+    if (/FROM api_keys WHERE key_hash|speed_limits|provider = 'own'/.test(sql)) return realQuery(sql, params);
     otherQueries.push(sql);
     throw new Error("no other query expected");
   });
@@ -110,7 +113,7 @@ test("a failed count query gives 500 and does not call the model", async () => {
 test("a config error (400) is not retried and uses up one check from the daily limit", async () => {
   // Real database: allow exactly one more check today, whatever is already there.
   const { rows } = await pool.query<{ count: number }>(
-    "SELECT count(*)::int AS count FROM checks WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+    "SELECT count(*)::int AS count FROM checks WHERE provider = 'openrouter' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
   );
   process.env.DAILY_CHECK_LIMIT = String(rows[0]!.count + 1);
   let modelCalls = 0;
@@ -142,7 +145,7 @@ test("a config error (400) is not retried and uses up one check from the daily l
 // Allows exactly `extra` more checks today, whatever is already in the real database.
 async function allowMore(extra: number) {
   const { rows } = await pool.query<{ count: number }>(
-    "SELECT count(*)::int AS count FROM checks WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+    "SELECT count(*)::int AS count FROM checks WHERE provider = 'openrouter' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
   );
   process.env.DAILY_CHECK_LIMIT = String(rows[0]!.count + extra);
 }
@@ -170,7 +173,7 @@ test("a failed first try followed by a good retry gives 200, and both requests c
   try {
     const first = await post(text);
     assert.equal(first.status, 200);
-    assert.deepEqual(await first.json(), { result: "pass", reasons: [], broken: [] });
+    assert.deepEqual(await first.json(), { result: "pass", reasons: [], broken: [], provider: "openrouter", model: "fake/model" });
     assert.equal(modelCalls(), 2);
     const { rows } = await pool.query("SELECT status FROM checks WHERE text = $1 ORDER BY id", [text]);
     assert.deepEqual(rows, [{ status: "failed" }, { status: "ok" }]);

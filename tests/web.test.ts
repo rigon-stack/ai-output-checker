@@ -15,7 +15,7 @@ const realFetch = globalThis.fetch;
 const originalLimit = process.env.DAILY_CHECK_LIMIT;
 // Every row these tests create starts with this, so after() can remove exactly those rows.
 const MARKER = "web-test-";
-const TODAY = "created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
+const TODAY = "provider = 'openrouter' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
 const WEBSITE = "name = 'website' AND key_hash = 'website:no-key'";
 
 before(async () => {
@@ -329,7 +329,10 @@ test("GET /web/status needs no key, never calls the model, writes nothing and is
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("cache-control"), "no-store");
     const body = (await res.json()) as WebBody;
-    assert.deepEqual(Object.keys(body).sort(), ["checksLeft", "limit", "resetsAt"]);
+    assert.deepEqual(Object.keys(body).sort(), ["checksLeft", "limit", "resetsAt", "server", "waitSeconds"]);
+    // There is no own server in these tests, so it is down.
+    assert.equal(body.server, "down");
+    assert.equal(body.waitSeconds, null);
     assert.equal(body.checksLeft, 7);
     assert.equal(body.limit, limit);
     assertResetsAt(body);

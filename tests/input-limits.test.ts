@@ -6,6 +6,9 @@ import { app } from "../src/app.js";
 import { pool } from "../src/db.js";
 import { createTestKey, removeTestKeys, type TestKey } from "./helpers.js";
 import { MAX_RULE_CHARS, MAX_RULES, MAX_TEXT_CHARS } from "../src/limits.js";
+import { speedLimit } from "../src/limits.js";
+// These tests are about the OpenRouter backup and its daily limits, not the speed limit.
+speedLimit.perMinute = 1_000_000;
 
 let server: Server;
 let baseUrl: string;
@@ -45,7 +48,8 @@ function postRaw(body: string) {
   });
 }
 
-const post = (body: unknown) => postRaw(JSON.stringify(body));
+// The accepted ones go to the OpenRouter backup, because there is no own server in these tests.
+const post = (body: unknown) => postRaw(JSON.stringify({ ...(body as object), allow_backup: true }));
 
 // Answers OpenRouter with a valid "pass" reply and counts the calls; the test's own requests use the real fetch.
 function fakeOpenRouter() {
@@ -61,7 +65,7 @@ function fakeOpenRouter() {
 
 async function checksToday(): Promise<number> {
   const { rows } = await pool.query<{ count: number }>(
-    "SELECT count(*)::int AS count FROM checks WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
+    "SELECT count(*)::int AS count FROM checks WHERE provider = 'openrouter' AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'",
   );
   return rows[0]!.count;
 }
@@ -137,21 +141,21 @@ test("a wrong type is reported as 400 even when another field is too large", asy
   );
 });
 
-test("text over 10,000 characters gives 413 input_too_large", async () => {
+test("text over 2,000 characters gives 413 input_too_large", async () => {
   await expectRejected(
     JSON.stringify({ text: MARKER + "x".repeat(MAX_TEXT_CHARS + 1 - MARKER.length), rules }),
     413,
     "input_too_large",
-    /^text must be at most 10000 characters/,
+    /^text must be at most 2000 characters/,
   );
 });
 
-test("more than 20 rules gives 413 input_too_large", async () => {
+test("more than 8 rules gives 413 input_too_large", async () => {
   await expectRejected(
     JSON.stringify({ text, rules: Array.from({ length: MAX_RULES + 1 }, (_, i) => `rule ${i}`) }),
     413,
     "input_too_large",
-    /^rules must contain at most 20 rules/,
+    /^rules must contain at most 8 rules/,
   );
 });
 
@@ -176,13 +180,13 @@ test("requests exactly at the limits are accepted and checked", async () => {
     { text: MARKER + "x".repeat(MAX_TEXT_CHARS - MARKER.length), rules },
     { text, rules: Array.from({ length: MAX_RULES }, (_, i) => `rule ${i}`) },
     { text, rules: ["r".repeat(MAX_RULE_CHARS)] },
-    // Characters are counted as code points, so 10,000 emoji (20,000 UTF-16 units) are still allowed.
+    // Characters are counted as code points, so 2,000 emoji (4,000 UTF-16 units) are still allowed.
     { text: MARKER + "😀".repeat(MAX_TEXT_CHARS - MARKER.length), rules },
   ];
   for (const [i, body] of atLimit.entries()) {
     const res = await post(body);
     assert.equal(res.status, 200, `case ${i}`);
-    assert.deepEqual(await res.json(), { result: "pass", reasons: [], broken: [] });
+    assert.deepEqual(await res.json(), { result: "pass", reasons: [], broken: [], provider: "openrouter", model: "fake/model" });
   }
   assert.equal(modelCalls(), atLimit.length);
 });

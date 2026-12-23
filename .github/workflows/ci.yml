@@ -55,3 +55,6 @@ jobs:
       - run: npm run migrate
 
       - run: npm test
+
+      # The gate needs nothing but Node; its tests use a fake Ollama.
+      - run: npm run test:gate

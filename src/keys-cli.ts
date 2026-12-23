@@ -3,6 +3,7 @@
 import { parseArgs } from "node:util";
 import { pool } from "./db.js";
 import { createKey, KeyError, rotateKey } from "./keys.js";
+import { describeError } from "./log.js";
 
 const MAX_LIMIT = 2_147_483_647; // largest value of a Postgres INTEGER
 
@@ -32,7 +33,7 @@ try {
   const key = command === "create" ? await createKey(name, limit) : await rotateKey(name);
   console.log(`Key for ${name} (shown only this once, store it now):\n${key}`);
 } catch (err) {
-  console.error(err instanceof KeyError ? err.message : err);
+  console.error(err instanceof KeyError ? err.message : describeError(err));
   process.exitCode = 1;
 } finally {
   await pool.end();

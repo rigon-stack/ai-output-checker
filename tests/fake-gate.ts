@@ -24,6 +24,7 @@ export function view(id: string, fields: View = {}): View {
     details: null,
     error: null,
     models: MODELS,
+    exactWords: true,
     ...fields,
   };
 }
@@ -41,6 +42,8 @@ export class FakeGate {
   afterExplain: View[] = [];
   // Answers POST /jobs with this instead (busy, down, nonsense).
   createAnswer: Raw | null = null;
+  // Answers POST /jobs/:id/explain with this instead (too_many_open).
+  explainAnswer: Raw | null = null;
   // Answers the next requests with these instead, in order, whatever they are.
   interrupt: Raw[] = [];
 
@@ -63,6 +66,7 @@ export class FakeGate {
     this.nextSteps = [];
     this.afterExplain = [];
     this.createAnswer = null;
+    this.explainAnswer = null;
     this.interrupt = [];
   }
 
@@ -115,6 +119,7 @@ export class FakeGate {
       return { status: 200, body: { ok: true } };
     }
     if (method === "POST" && last === "explain") {
+      if (this.explainAnswer) return this.explainAnswer;
       const current = steps[0]!;
       if (current.state !== "partial") return { status: 409, body: { error: "nothing_to_explain" } };
       const explaining = { ...current, state: "explaining", error: null };

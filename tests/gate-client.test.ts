@@ -131,7 +131,7 @@ test("HTML, a redirect, a huge answer or a wrong secret: down or unreachable, ne
   for (const answer of cases) {
     gate.interrupt = [answer, answer, answer];
     assert.deepEqual(await serverStatus(), { kind: "down" });
-    assert.deepEqual(await createCheck(TEXT, RULES), { kind: "down" });
+    assert.deepEqual(await createCheck(TEXT, RULES, "visitor1"), { kind: "down" });
     assert.deepEqual(await readCheck(id, TEXT, RULES), { kind: "unreachable" });
   }
   assert.equal(elsewhereHits, 0);
@@ -143,13 +143,13 @@ test("HTML, a redirect, a huge answer or a wrong secret: down or unreachable, ne
 
 test("a new check that the gate describes wrongly is dropped on the gate and counts as down", async () => {
   gate.nextSteps = [{ state: "explaining", result: "flag", broken: [7] }];
-  assert.deepEqual(await createCheck(TEXT, RULES), { kind: "down" });
+  assert.deepEqual(await createCheck(TEXT, RULES, "visitor1"), { kind: "down" });
   assert.equal(gate.count("DELETE", "/jobs/"), 1);
   gate.reset();
   gate.createAnswer = { status: 503, body: { error: "busy", waitSeconds: "soon" } };
-  assert.deepEqual(await createCheck(TEXT, RULES), { kind: "down" });
+  assert.deepEqual(await createCheck(TEXT, RULES, "visitor1"), { kind: "down" });
   gate.createAnswer = { status: 503, body: { error: "busy", waitSeconds: 75 } };
-  assert.deepEqual(await createCheck(TEXT, RULES), { kind: "busy", waitSeconds: 75 });
+  assert.deepEqual(await createCheck(TEXT, RULES, "visitor1"), { kind: "busy", waitSeconds: 75 });
 });
 
 /* ---------- 12. missing or bad settings ---------- */

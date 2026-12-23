@@ -1,5 +1,7 @@
 // Finds the words the model quoted in the original text. The model's copy is never trusted: what is returned
 // is always a piece of the original text, or null.
+// gate/gate.mjs has a copy of this logic, because the gate is one file: change both together. tests/words.test.ts runs
+// the same cases through both.
 
 // Curly and other typographic quotes, compared as the straight ones.
 const QUOTES: Record<string, string> = {

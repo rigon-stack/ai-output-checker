@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { pool } from "./db.js";
 import type { ApiKey } from "./keys.js";
+import type { CheckInput } from "./limits.js";
 
 // The total limit covers all keys together; the key limit covers one person.
 export type ReachedLimit = { error: "daily_limit_reached" | "key_daily_limit_reached"; limit: number };
@@ -57,7 +58,7 @@ export async function checksLeft(apiKey: ApiKey): Promise<number> {
 // Takes one check from both limits by saving a pending row, or says which limit is reached.
 // Call it before every model call. The advisory lock lives in Postgres, so it makes count-then-insert
 // one step across all app instances. It is released at commit, before the model is called.
-export async function reserveCheck(apiKey: ApiKey, text: string, rules: string[]): Promise<Reservation> {
+export async function reserveCheck(apiKey: ApiKey, { text, rules, saveText }: CheckInput): Promise<Reservation> {
   const client = await pool.connect();
   let broken: Error | undefined;
   try {
@@ -70,9 +71,9 @@ export async function reserveCheck(apiKey: ApiKey, text: string, rules: string[]
       return { ok: false, reached };
     }
     const { rows } = await client.query<{ id: string }>(
-      "INSERT INTO checks (text, rules, status, api_key_id) VALUES ($1, $2, 'pending', $3) RETURNING id",
+      "INSERT INTO checks (text, text_saved, rules, status, api_key_id) VALUES ($1, $2, $3, 'pending', $4) RETURNING id",
       // JSON.stringify because pg would otherwise send JS arrays as Postgres arrays, not JSONB.
-      [text, JSON.stringify(rules), apiKey.id],
+      [saveText ? text : null, saveText, JSON.stringify(rules), apiKey.id],
     );
     await client.query("COMMIT");
     return { ok: true, checkId: rows[0]!.id };

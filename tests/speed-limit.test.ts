@@ -148,10 +148,10 @@ test("POST /check: per person, whatever key they use", async () => {
   assert.equal((await post(ben.headers)).status, 503);
 });
 
-test("windows older than an hour are deleted by the next start", async () => {
+test("windows older than two hours are deleted, never an hour that is still running by the next start", async () => {
   await pool.query(
     `INSERT INTO speed_limits (bucket, window_start, count) VALUES
-     ('old', date_trunc('minute', now()) - interval '61 minutes', 3), ('recent', date_trunc('minute', now()) - interval '30 minutes', 2)`,
+     ('old', date_trunc('minute', now()) - interval '121 minutes', 3), ('recent', date_trunc('minute', now()) - interval '61 minutes', 2)`,
   );
   assert.equal((await startWeb()).status, 202);
   const { rows } = await pool.query("SELECT bucket FROM speed_limits WHERE bucket IN ('old', 'recent')");

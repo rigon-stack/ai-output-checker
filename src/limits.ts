@@ -11,7 +11,18 @@ export const MAX_BODY_SIZE = "100kb";
 // only so the tests that are about something else can raise it.
 export const speedLimit = { perMinute: 5 };
 
+// Feedback from the web page. Hours and days are UTC, like the daily limits.
+export const MAX_MESSAGE_CHARS = 2_000;
+export const MAX_EMAIL_CHARS = 254;
+export const FEEDBACK_TOPICS = ["wrong_answer", "idea", "saving", "other"] as const;
+export const MESSAGES_PER_HOUR = 3;
+export const MESSAGES_PER_DAY = 200;
+// After this many messages in a day no more single notices are sent; the daily cleanup sends one for the rest.
+export const NOTICES_PER_DAY = 20;
+
 export type CheckRequest = { text: string; rules: string[] };
+// saveText false: the text, the words and the reasons are never written to the database.
+export type CheckInput = CheckRequest & { saveText: boolean };
 
 // 400 invalid_input: something is missing, empty or the wrong type.
 // 413 input_too_large: everything is the right shape but too long or too many.
@@ -26,10 +37,18 @@ const UNSTORABLE = /[\0\p{Surrogate}]/u;
 const unstorable = (field: string) => invalid(`${field} must not contain \\u0000 or unpaired surrogate characters`);
 
 // Counts characters as Unicode code points, so an emoji is one character, not two UTF-16 units.
-function charCount(value: string): number {
+export function charCount(value: string): number {
   let count = 0;
   for (const _ of value) count++;
   return count;
+}
+
+// An optional field that is true or false. Left out means the fallback; anything else (null included) is a mistake
+// worth telling the caller.
+export function readFlag(body: unknown, field: string, fallback: boolean): { ok: true; value: boolean } | { ok: false; error: ValidationError } {
+  const value = (body as Record<string, unknown>)[field];
+  if (value === undefined) return { ok: true, value: fallback };
+  return typeof value === "boolean" ? { ok: true, value } : { ok: false, error: invalid(`${field} must be true or false`) };
 }
 
 // Shape problems are reported before size problems, so a request that is both malformed and too big gets 400.
@@ -65,4 +84,41 @@ export function validateCheckRequest(body: unknown): { ok: true; value: CheckReq
     }
   }
   return { ok: true, value: { text, rules: rules as string[] } };
+}
+
+export type FeedbackTopic = (typeof FEEDBACK_TOPICS)[number];
+export type Feedback = { message: string; topic: FeedbackTopic | null; email: string | null };
+
+// Just enough to catch a typing mistake. Only used after the length check.
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// POST /web/feedback. The message is trimmed; the email is not, so a line break at its end is refused too.
+export function validateFeedback(body: unknown): { ok: true; value: Feedback } | { ok: false; error: ValidationError } {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    return { ok: false, error: invalid("body must be a JSON object with message") };
+  }
+  const { message, topic, email } = body as Record<string, unknown>;
+
+  if (message === undefined) return { ok: false, error: invalid("message is required") };
+  if (typeof message !== "string") return { ok: false, error: invalid("message must be a string") };
+  const trimmed = message.trim();
+  if (trimmed === "") return { ok: false, error: invalid("message must not be empty") };
+  if (UNSTORABLE.test(trimmed)) return { ok: false, error: unstorable("message") };
+
+  if (topic !== undefined && !FEEDBACK_TOPICS.includes(topic as FeedbackTopic)) {
+    return { ok: false, error: invalid(`topic must be one of ${FEEDBACK_TOPICS.join(", ")}`) };
+  }
+
+  if (email !== undefined && typeof email !== "string") return { ok: false, error: invalid("email must be a string") };
+  if (email && UNSTORABLE.test(email)) return { ok: false, error: unstorable("email") };
+  const longEmail = email ? charCount(email) > MAX_EMAIL_CHARS : false;
+  if (email && !longEmail && !EMAIL.test(email)) {
+    return { ok: false, error: invalid("email must look like name@example.com, without spaces or line breaks") };
+  }
+
+  if (charCount(trimmed) > MAX_MESSAGE_CHARS) {
+    return { ok: false, error: tooLarge(`message must be at most ${MAX_MESSAGE_CHARS} characters`) };
+  }
+  if (longEmail) return { ok: false, error: tooLarge(`email must be at most ${MAX_EMAIL_CHARS} characters`) };
+  return { ok: true, value: { message: trimmed, topic: (topic as FeedbackTopic | undefined) ?? null, email: email || null } };
 }

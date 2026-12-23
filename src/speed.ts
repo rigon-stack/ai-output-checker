@@ -1,8 +1,10 @@
 // The speed limit: at most speedLimit.perMinute checks started per visitor (web routes) or per person (POST /check)
 // in one fixed minute. Only starting a check counts; reading, explaining again and leaving don't.
+// Feedback messages use the same machinery with an hour as the window, in buckets of their own.
 import { createHmac, hkdfSync, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import type { Request } from "express";
+import type pg from "pg";
 import { pool } from "./db.js";
 import { speedLimit } from "./limits.js";
 
@@ -23,7 +25,7 @@ function hmacKey(): Buffer {
 }
 
 // What is stored instead of the address or the name: it can be compared, never read back.
-function bucket(kind: "visitor" | "person", value: string): string {
+function bucket(kind: "visitor" | "person" | "feedback", value: string): string {
   return createHmac("sha256", hmacKey()).update(`${kind}:${value}`).digest("hex");
 }
 
@@ -57,33 +59,46 @@ export function visitorAddress(raw: string | undefined): string | null {
 
 // On Vercel the visitor's address is in x-forwarded-for, which Vercel overwrites itself, so a visitor can't fake it
 // (https://vercel.com/docs/headers/request-headers). Everywhere else headers are ignored and the socket is the visitor.
-export function visitorOf(req: Request): string {
+function addressOf(req: Request): string {
   const raw = process.env.VERCEL
     ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0]
     : req.socket.remoteAddress;
   // Without a usable address everyone shares one bucket: stricter, never a way around the limit.
-  return bucket("visitor", visitorAddress(raw) ?? "unknown");
+  return visitorAddress(raw) ?? "unknown";
 }
+
+export const visitorOf = (req: Request) => bucket("visitor", addressOf(req));
+// The same visitor in a bucket of its own, so messages and checks never use up each other.
+export const feedbackVisitorOf = (req: Request) => bucket("feedback", addressOf(req));
 
 export const personOf = (keyName: string) => bucket("person", keyName);
 
 export type SpeedCheck = { ok: true } | { ok: false; retryAfterSeconds: number };
 
-// Counts one start for this bucket in the current minute, in one statement, so copies of the app running at the same
-// time can't both see room for one more. The same statement deletes windows older than an hour (an index scan).
-export async function takeStart(bucketId: string): Promise<SpeedCheck> {
-  const { rows } = await pool.query<{ counted: boolean; retry_after: number }>(
+type Limit = { max: number; window: "minute" | "hour" };
+
+// Older windows are deleted. It must be longer than the longest window (an hour), or a running one would be deleted
+// and its count would start again.
+export const OLD_WINDOW = "interval '2 hours'";
+
+// Counts one more for this bucket in the current window, in one statement, so copies of the app running at the same
+// time can't both see room for one more. The same statement deletes old windows (an index scan).
+export async function take(bucketId: string, { max, window }: Limit, db: pg.Pool | pg.PoolClient = pool): Promise<SpeedCheck> {
+  const { rows } = await db.query<{ counted: boolean; retry_after: number }>(
     `WITH old AS (
-       DELETE FROM speed_limits WHERE window_start < now() - interval '1 hour'
+       DELETE FROM speed_limits WHERE window_start < now() - ${OLD_WINDOW}
      ), hit AS (
-       INSERT INTO speed_limits AS s (bucket, window_start, count) VALUES ($1, date_trunc('minute', now()), 1)
+       INSERT INTO speed_limits AS s (bucket, window_start, count) VALUES ($1, date_trunc($3, now(), 'UTC'), 1)
        ON CONFLICT (bucket, window_start) DO UPDATE SET count = s.count + 1 WHERE s.count < $2
        RETURNING 1
      )
      SELECT EXISTS (SELECT 1 FROM hit) AS counted,
-            ceil(extract(epoch FROM date_trunc('minute', now()) + interval '1 minute' - now()))::int AS retry_after`,
-    [bucketId, speedLimit.perMinute],
+            ceil(extract(epoch FROM date_trunc($3, now(), 'UTC') + ('1 ' || $3)::interval - now()))::int AS retry_after`,
+    [bucketId, max, window],
   );
   const row = rows[0]!;
   return row.counted ? { ok: true } : { ok: false, retryAfterSeconds: Math.max(1, row.retry_after) };
 }
+
+// One started check.
+export const takeStart = (bucketId: string) => take(bucketId, { max: speedLimit.perMinute, window: "minute" });

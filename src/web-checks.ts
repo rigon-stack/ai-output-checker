@@ -1,9 +1,9 @@
 // The new page's checks: start one, read where it is, explain again, leave. Each returns the answer to send;
 // src/app.ts adds the checks left, provider and Cache-Control. Nothing here ever goes to OpenRouter by itself.
-import { notFound, ownUnavailable, tooManyChecks, type Answer } from "./answers.js";
+import { notFound, ownUnavailable, tooManyChecks, tooManyOpen, type Answer } from "./answers.js";
 import { createCheck, explainAgain, leave, readCheck, serverStatus, UUID } from "./gate.js";
 import type { ApiKey } from "./keys.js";
-import { validateCheckRequest, type CheckRequest } from "./limits.js";
+import { readFlag, validateCheckRequest, type CheckInput } from "./limits.js";
 import { endPending, findOwnRow, forgotten, recordCheck, saveOwnRow, stateFromGate, stateFromRow, sweepLeftBehind, type OwnRow } from "./own-checks.js";
 import { takeStart } from "./speed.js";
 
@@ -12,7 +12,7 @@ export async function startWebCheck(
   website: ApiKey,
   body: unknown,
   visitor: string,
-  runBackup: (input: CheckRequest) => Promise<Answer>,
+  runBackup: (input: CheckInput) => Promise<Answer>,
 ): Promise<Answer> {
   const validation = validateCheckRequest(body);
   if (!validation.ok) {
@@ -24,6 +24,13 @@ export async function startWebCheck(
     return { status: 400, body: { error: "invalid_input", message: 'provider must be "own" or "openrouter"' } };
   }
 
+  const saveText = readFlag(body, "save_text", true);
+  if (!saveText.ok) {
+    const { status, error, message } = saveText.error;
+    return { status, body: { error, message } };
+  }
+  const input = { ...validation.value, saveText: saveText.value };
+
   // A check our server turns away as busy or down has still used one of the five; that keeps the line fair.
   const speed = await takeStart(visitor);
   if (!speed.ok) return tooManyChecks(speed.retryAfterSeconds);
@@ -34,20 +41,20 @@ export async function startWebCheck(
     if (server.kind === "up") {
       return { status: 409, body: { error: "own_server_available", waitSeconds: server.waitSeconds } };
     }
-    const answer = await runBackup(validation.value);
+    const answer = await runBackup(input);
     // The same shape as a finished own check.
     return answer.status === 200 ? { status: 200, body: { id: null, state: "done", ...answer.body } } : answer;
   }
 
   await sweepLeftBehind();
-  const { text, rules } = validation.value;
-  const created = await createCheck(text, rules);
+  const created = await createCheck(input.text, input.rules, visitor);
+  if (created.kind === "too_many_open") return tooManyOpen();
   // Busy or down: no row, and never OpenRouter by itself; the page asks the visitor first.
   if (created.kind === "busy") return ownUnavailable("busy", created.waitSeconds);
   if (created.kind === "down") return ownUnavailable("server_down");
   const { check } = created;
   try {
-    await saveOwnRow(website.id, text, rules, check.id);
+    await saveOwnRow(website.id, input, check.id);
   } catch (err) {
     // A check without a row must not run: tell the gate to drop it, then answer 500.
     await leave(check.id);
@@ -73,7 +80,7 @@ export async function readWebCheck(rawId: string): Promise<Answer> {
   // Maybe only a hiccup: the row is not touched, and the page asks again.
   if (read.kind === "unreachable") return { status: 503, body: { error: "server_unreachable" } };
   if (read.kind === "unknown") return { status: 200, body: { id, ...(await forgotten(id)) } };
-  await recordCheck(read.check);
+  await recordCheck(read.check, row.text !== null);
   return { status: 200, body: { id, ...stateFromGate(read.check) } };
 }
 
@@ -84,6 +91,8 @@ export async function explainWebCheck(rawId: string): Promise<Answer> {
   const id = rawId.toLowerCase();
   const again = await explainAgain(id, row.text, row.rules);
   if (again.kind === "unknown") return { status: 410, body: { error: "check_expired" } };
+  // The check stays partial and can be explained again later.
+  if (again.kind === "too_many_open") return tooManyOpen();
   if (again.kind === "nothing_to_explain") return { status: 409, body: { error: "nothing_to_explain" } };
   if (again.kind === "down") return ownUnavailable("server_down");
   return { status: 202, body: { id, ...stateFromGate(again.check) } };

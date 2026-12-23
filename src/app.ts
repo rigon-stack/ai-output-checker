@@ -1,15 +1,19 @@
 import { fileURLToPath } from "node:url";
+import { waitUntil } from "@vercel/functions";
 import express, { type ErrorRequestHandler, type RequestHandler, type Response } from "express";
 import { requireApiKey } from "./auth.js";
 import { checkText, ModelError, ModelUnavailableError, UnusableReplyError } from "./checker.js";
 import { checkDb, pool } from "./db.js";
 import { loadWebsiteKey, type ApiKey } from "./keys.js";
-import { send, ownUnavailable, tooManyChecks, type Answer } from "./answers.js";
+import { send, ownUnavailable, tooManyChecks, tooManyOpen, type Answer } from "./answers.js";
+import { cleanup, cronAllowed } from "./cleanup.js";
+import { sendFeedback } from "./feedback.js";
 import { serverStatus } from "./gate.js";
-import { MAX_BODY_SIZE, validateCheckRequest, type CheckRequest } from "./limits.js";
-import { runForApi } from "./own-checks.js";
+import { MAX_BODY_SIZE, readFlag, validateCheckRequest, type CheckInput } from "./limits.js";
+import { describeError, describeUnexpected } from "./log.js";
+import { emptySlots, runForApi } from "./own-checks.js";
 import { checksLeft, nextResetAt, reserveCheck, type ReachedLimit } from "./reservations.js";
-import { personOf, takeStart, visitorOf } from "./speed.js";
+import { feedbackVisitorOf, personOf, takeStart, visitorOf } from "./speed.js";
 import { explainWebCheck, leaveWebCheck, readWebCheck, startWebCheck } from "./web-checks.js";
 
 export const app = express();
@@ -26,7 +30,7 @@ async function quarantine(text: string, rules: string[], err: UnusableReplyError
       [text, JSON.stringify(rules), err.rawReply, err.reason],
     );
   } catch (insertErr) {
-    console.error("Failed to save unusable reply to quarantine:", insertErr);
+    console.error("Failed to save unusable reply to quarantine:", describeError(insertErr));
   }
 }
 
@@ -36,7 +40,7 @@ async function markFailed(checkId: string): Promise<void> {
   try {
     await pool.query("UPDATE checks SET status = 'failed' WHERE id = $1", [checkId]);
   } catch (updateErr) {
-    console.error("Failed to record failed check:", updateErr);
+    console.error("Failed to record failed check:", describeError(updateErr));
   }
 }
 
@@ -73,7 +77,7 @@ function dailyLimitReached({ error, limit }: ReachedLimit): Answer {
 async function runCheck(apiKey: ApiKey, requestBody: unknown): Promise<Answer> {
   const validation = validateCheckRequest(requestBody);
   if (!validation.ok) return invalidInput(validation.error);
-  return runOpenRouter(apiKey, validation.value);
+  return runOpenRouter(apiKey, { ...validation.value, saveText: true });
 }
 
 function invalidInput({ status, error, message }: { status: number; error: string; message: string }): Answer {
@@ -81,9 +85,11 @@ function invalidInput({ status, error, message }: { status: number; error: strin
 }
 
 // The check on OpenRouter, with the daily limits: reserve, call the model, save the result. The input is validated.
-async function runOpenRouter(apiKey: ApiKey, { text, rules }: CheckRequest): Promise<Answer> {
+// Without saveText the row never gets the text, the words or the reasons; the caller still does.
+async function runOpenRouter(apiKey: ApiKey, input: CheckInput): Promise<Answer> {
+  const { text, rules, saveText } = input;
   // Daily limits: a pending row is saved before the model is called. A failing reservation becomes a 500.
-  const reservation = await reserveCheck(apiKey, text, rules);
+  const reservation = await reserveCheck(apiKey, input);
   if (!reservation.ok) return dailyLimitReached(reservation.reached);
   // The row for the model call in progress; a retry gets its own.
   let checkId = reservation.checkId;
@@ -92,12 +98,16 @@ async function runOpenRouter(apiKey: ApiKey, { text, rules }: CheckRequest): Pro
   const outcome = await checkText(text, rules, {
     onFailedAttempt: async (err) => {
       // Only replies the model actually sent go to quarantine; timeouts and network errors have nothing to keep.
-      if (err instanceof UnusableReplyError) await quarantine(text, rules, err);
+      // Without saveText not even those: a reply can quote the text. The log says why it was unusable.
+      if (err instanceof UnusableReplyError) {
+        if (saveText) await quarantine(text, rules, err);
+        else console.warn(`Unusable reply for check ${checkId}, not kept because its text isn't saved: ${err.reason}`);
+      }
       await markFailed(checkId);
     },
     // A retry is another request against the limits, so it needs its own reservation.
     beforeRetry: async () => {
-      const retry = await reserveCheck(apiKey, text, rules);
+      const retry = await reserveCheck(apiKey, input);
       if (!retry.ok) throw new DailyLimitReachedError(retry.reached);
       checkId = retry.checkId;
     },
@@ -106,7 +116,13 @@ async function runOpenRouter(apiKey: ApiKey, { text, rules }: CheckRequest): Pro
   // A failing update rejects and becomes a 500; the row stays pending and still counts.
   await pool.query(
     "UPDATE checks SET status = 'ok', result = $2, reasons = $3, broken = $4, model = $5 WHERE id = $1",
-    [checkId, result, JSON.stringify(reasons), JSON.stringify(broken), model],
+    [
+      checkId,
+      result,
+      JSON.stringify(saveText ? reasons : []),
+      JSON.stringify(saveText ? broken : emptySlots(broken.map((entry) => entry.rule))),
+      model,
+    ],
   );
   return { status: 200, body: { result, reasons, broken, model } };
 }
@@ -116,18 +132,18 @@ async function runOpenRouter(apiKey: ApiKey, { text, rules }: CheckRequest): Pro
 async function apiCheck(apiKey: ApiKey, requestBody: unknown, signal: AbortSignal): Promise<Answer> {
   const validation = validateCheckRequest(requestBody);
   if (!validation.ok) return invalidInput(validation.error);
-  // Left out means false; anything but true or false (null included) is a mistake worth telling the caller.
-  const allowBackup = (requestBody as Record<string, unknown>).allow_backup;
-  if (allowBackup !== undefined && typeof allowBackup !== "boolean") {
-    return invalidInput({ status: 400, error: "invalid_input", message: "allow_backup must be true or false" });
-  }
-  const { text, rules } = validation.value;
+  const allowBackup = readFlag(requestBody, "allow_backup", false);
+  if (!allowBackup.ok) return invalidInput(allowBackup.error);
+  const saveText = readFlag(requestBody, "save_text", true);
+  if (!saveText.ok) return invalidInput(saveText.error);
+  const input: CheckInput = { ...validation.value, saveText: saveText.value };
 
   // Per person (the key's name), so rotating a key or having several doesn't give more.
-  const speed = await takeStart(personOf(apiKey.name));
+  const person = personOf(apiKey.name);
+  const speed = await takeStart(person);
   if (!speed.ok) return tooManyChecks(speed.retryAfterSeconds);
 
-  const own = await runForApi(apiKey.id, text, rules, signal);
+  const own = await runForApi(apiKey.id, input, person, signal);
   if (own.kind === "answer") {
     const { result, reasons, broken, model } = own;
     return {
@@ -138,9 +154,11 @@ async function apiCheck(apiKey: ApiKey, requestBody: unknown, signal: AbortSigna
   }
   // Nobody is listening any more; whatever is sent goes nowhere.
   if (own.kind === "gone") return { status: 499, body: { error: "client_closed" } };
+  // Their own open checks are in the way, not our server: no backup for that.
+  if (own.kind === "too_many_open") return tooManyOpen();
   // The gate has dropped the check by now, so it never runs twice.
-  if (allowBackup) {
-    const backup = await runOpenRouter(apiKey, validation.value);
+  if (allowBackup.value) {
+    const backup = await runOpenRouter(apiKey, input);
     return backup.status === 200 ? { ...backup, body: { ...backup.body, provider: "openrouter" } } : backup;
   }
   if (own.kind === "busy") return ownUnavailable("busy", own.waitSeconds);
@@ -181,7 +199,7 @@ async function sendWeb(res: Response, answer: Answer): Promise<void> {
     try {
       left = await checksLeft(website);
     } catch (err) {
-      console.error("Failed to count the checks left:", err);
+      console.error("Failed to count the checks left:", describeError(err));
     }
   }
   send(res, {
@@ -271,6 +289,28 @@ app.get("/web/status", async (req, res) => {
   });
 });
 
+const noStore: RequestHandler = (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+};
+
+// Feedback from the web page. The notice to us goes out after the answer, so the visitor never waits for it; waitUntil
+// keeps the function on Vercel alive until it is done.
+app.post("/web/feedback", noStore, parseJson, async (req, res) => {
+  const { answer, notify } = await sendFeedback(req.body, feedbackVisitorOf(req));
+  send(res, answer);
+  if (notify) waitUntil(notify());
+});
+
+// Once a day, called by Vercel (crons in vercel.json). Nothing happens without the right secret.
+app.get("/cron/cleanup", noStore, async (req, res) => {
+  if (!cronAllowed(req.headers.authorization)) {
+    res.status(401).json({ error: "unauthorized" });
+    return;
+  }
+  send(res, await cleanup());
+});
+
 app.get("/health",async (req, res) => {
   try {
     await checkDb();
@@ -317,7 +357,7 @@ function errorResponse(err: any): Answer {
   }
   // Other express.json() errors (e.g. an unsupported charset) carry a 4xx status and a safe message.
   const status = typeof err?.status === "number" && err.status >= 400 && err.status < 500 ? err.status : 500;
-  if (status === 500) console.error("Unhandled error:", err);
+  if (status === 500) console.error("Unhandled error:", describeUnexpected(err));
   return { status, body: { error: status === 500 ? "Internal server error" : err.message } };
 }
 

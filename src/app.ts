@@ -13,10 +13,13 @@ import { MAX_BODY_SIZE, readFlag, validateCheckRequest, type CheckInput } from "
 import { describeError, describeUnexpected } from "./log.js";
 import { emptySlots, runForApi } from "./own-checks.js";
 import { checksLeft, nextResetAt, reserveCheck, type ReachedLimit } from "./reservations.js";
+import { vercelHeaders } from "./vercel-headers.js";
 import { feedbackVisitorOf, personOf, takeStart, visitorOf } from "./speed.js";
 import { explainWebCheck, leaveWebCheck, readWebCheck, startWebCheck } from "./web-checks.js";
 
 export const app = express();
+// On Vercel the headers in vercel.json are added to every answer; anywhere else the app adds the same ones itself.
+if (!process.env.VERCEL) app.use(vercelHeaders());
 // Used on the route, after the API key check, so nothing is parsed for a caller without a key.
 // A body over the limit or with broken JSON never reaches the route handler; the error handler turns it into JSON.
 const parseJson = express.json({ limit: MAX_BODY_SIZE });
@@ -69,15 +72,6 @@ function dailyLimitReached({ error, limit }: ReachedLimit): Answer {
     headers: { "Retry-After": String(Math.ceil((resetsAt.getTime() - now.getTime()) / 1000)) },
     body: { error, limit, resetsAt: resetsAt.toISOString() },
   };
-}
-
-// The whole check behind POST /web/check: validate, then the OpenRouter check.
-// Validation runs before any limit: a rejected request never writes to the database, counts or calls the model.
-// Model and database errors reject; Express 5 passes them to the error handler.
-async function runCheck(apiKey: ApiKey, requestBody: unknown): Promise<Answer> {
-  const validation = validateCheckRequest(requestBody);
-  if (!validation.ok) return invalidInput(validation.error);
-  return runOpenRouter(apiKey, { ...validation.value, saveText: true });
 }
 
 function invalidInput({ status, error, message }: { status: number; error: string; message: string }): Answer {
@@ -189,7 +183,7 @@ const useWebsiteKey: RequestHandler = async (req, res, next) => {
   next();
 };
 
-// Sends an answer of POST /web/check with the checks left today, counted after the check so failed calls
+// Sends an answer of the web routes with the checks left today, counted after the check so failed calls
 // and retries are included. On a 429, limit is still the website's; error says which limit stopped it.
 // If the count fails, checksLeft is null and the answer goes out unchanged.
 async function sendWeb(res: Response, answer: Answer): Promise<void> {
@@ -213,26 +207,7 @@ async function sendWeb(res: Response, answer: Answer): Promise<void> {
   });
 }
 
-// Every error of the web routes (bad JSON, model, database, missing website row) gets the same JSON as elsewhere,
-// plus the checks left.
-const webErrorHandler: ErrorRequestHandler = async (err, req, res, next) => {
-  if (res.headersSent) {
-    next(err);
-    return;
-  }
-  await sendWeb(res, errorResponse(err));
-};
-
-// The OpenRouter answer of /web/check keeps its old shape until the new page replaces this route.
-const webCheck: RequestHandler = async (req, res) => {
-  const answer = await runCheck(res.locals.apiKey, req.body);
-  if (answer.status === 200) delete answer.body.model;
-  await sendWeb(res, answer);
-};
-// webErrorHandler is part of this route, so it runs before the catch-all error handler.
-app.post("/web/check", useWebsiteKey, parseJson, webCheck, webErrorHandler);
-
-// The routes of the new page: start, read, explain again and leave a check. Every answer, errors included, says
+// The routes of the web page: start, read, explain again and leave a check. Every answer, errors included, says
 // which provider it is about and is never cached.
 async function sendWebChecks(res: Response, answer: Answer): Promise<void> {
   res.set("Cache-Control", "no-store");
@@ -256,7 +231,7 @@ const ownProvider: RequestHandler = (req, res, next) => {
 const startCheck: RequestHandler = async (req, res) => {
   const requested = (req.body as Record<string, unknown> | undefined)?.provider;
   res.locals.provider = requested === undefined || requested === "own" ? "own" : requested === "openrouter" ? "openrouter" : null;
-  // The backup runs exactly like POST /web/check, with the website's daily limit.
+  // The backup runs with the website's daily limit.
   const answer = await startWebCheck(res.locals.apiKey, req.body, visitorOf(req), (input) =>
     runOpenRouter(res.locals.apiKey, input),
   );
@@ -320,9 +295,9 @@ app.get("/health",async (req, res) => {
   }
 });
 
-// The web page (public/). Vercel serves that folder from its CDN and never reaches this; it is here so the page
-// also works with `npm run dev`. It comes after every API route, so it can't change any of them.
-app.use(express.static(fileURLToPath(new URL("../public/", import.meta.url)), { index: "index.html" }));
+// The web page (public/), with /privacy and /terms for the two text pages. On Vercel the files come from the CDN, but
+// /, /privacy and /terms are answered here. It comes after every API route, so it can't change any of them.
+app.use(express.static(fileURLToPath(new URL("../public/", import.meta.url)), { index: "index.html", extensions: ["html"], redirect: false }));
 
 app.use((req, res) => {
   res.status(404).json({ error: "This route doesnt exist" });

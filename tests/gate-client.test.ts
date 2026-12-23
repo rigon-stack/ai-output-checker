@@ -186,7 +186,7 @@ test("missing or bad GATE_URL or GATE_SECRET: down, without a request, logged on
   }
 });
 
-test("without GATE_URL the app runs: status says down and /web/check works as before", async () => {
+test("without GATE_URL the app runs: status says down and OpenRouter can check", async () => {
   delete process.env.GATE_URL;
   let modelCalls = 0;
   mock.method(globalThis, "fetch", async (input: string | URL | Request, init?: RequestInit) => {
@@ -201,15 +201,14 @@ test("without GATE_URL the app runs: status says down and /web/check works as be
   try {
     const status = (await (await realFetch(`${baseUrl}/web/status`)).json()) as Record<string, unknown>;
     assert.equal(status.server, "down");
-    const res = await realFetch(`${baseUrl}/web/check`, {
+    const res = await realFetch(`${baseUrl}/web/checks`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: `${MARKER}${randomUUID()}`, rules: ["be nice"] }),
+      body: JSON.stringify({ text: `${MARKER}${randomUUID()}`, rules: ["be nice"], provider: "openrouter" }),
     });
     assert.equal(res.status, 200);
     const body = (await res.json()) as Record<string, unknown>;
-    // The old route keeps its old shape.
-    assert.deepEqual(Object.keys(body).sort(), ["broken", "checksLeft", "limit", "reasons", "resetsAt", "result"]);
+    assert.deepEqual([body.provider, body.state, body.result], ["openrouter", "done", "pass"]);
     assert.equal(modelCalls, 1);
   } finally {
     await pool.query("UPDATE api_keys SET daily_limit = $1 WHERE name = 'website' AND key_hash = 'website:no-key'", [rows[0]!.daily_limit]);

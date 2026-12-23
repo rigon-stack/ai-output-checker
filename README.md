@@ -16,9 +16,9 @@ Try it: https://ai-output-checker.vercel.app (no key needed)
 **Privacy:**
 - A checked text and its rules go to our own server, where they live in memory only while the check runs and for a few minutes after; the gate never writes them to disk or to its log.
 - They go to OpenRouter only when the caller asks for the backup: `provider: "openrouter"` on the web, `allow_backup: true` on the API.
-- Every text, its rules and the result are saved in our database, whichever server checked it.
-- The visitor's IP address is never stored. The speed limit stores an HMAC of it (see [Speed limit](#speed-limit)).
-- The app never logs a checked text, the gate's secret or its address.
+- Every text, its rules and the result are saved in our database, whichever server checked it, unless the caller sends `save_text: false`. See [What is saved, and for how long](#what-is-saved-and-for-how-long).
+- The visitor's IP address is never stored. The limits store an HMAC of it (see [Speed limit](#speed-limit)).
+- The app and the gate never log a text, its rules, the words or the reasons, a feedback message, an email, a secret or the gate's address. Of a database error only the message and the code are logged. OpenRouter's replies are never logged either.
 
 ## Web page
 
@@ -40,8 +40,10 @@ curl http://localhost:3000/check \
 Body:
 
 ```json
-{ "text": "string", "rules": ["string", "..."], "allow_backup": false }
+{ "text": "string", "rules": ["string", "..."], "allow_backup": false, "save_text": true }
 ```
+
+With `save_text: false` (default `true`; anything but `true` or `false` is a `400`) the text, the words and the reasons are never written to our database. The answer is the same. See [What is saved, and for how long](#what-is-saved-and-for-how-long).
 
 The check runs on our own server, and the request waits for its answer (about one read a second, at most 200 s in all). An API caller sees no message before sending, so there is no silent fallback: if our server is busy, down or stops, the answer is a `503`. With `allow_backup: true` (default `false`; anything but `true` or `false` is a `400`) the check then runs on OpenRouter instead, within the daily limits. The check on our server is dropped before the backup starts, so it never runs twice. A caller who closes the connection drops the check on our server too.
 
@@ -84,10 +86,11 @@ Errors are JSON, for example:
 
 | Status | When |
 |---|---|
-| 400 | `invalid_input`: a field is missing, empty or the wrong type, contains `\u0000` or an unpaired surrogate, the body isn't a valid JSON object, or `allow_backup` isn't a boolean. `message` names the field |
+| 400 | `invalid_input`: a field is missing, empty or the wrong type, contains `\u0000` or an unpaired surrogate, the body isn't a valid JSON object, or `allow_backup` or `save_text` isn't a boolean. `message` names the field |
 | 413 | `input_too_large`: `text` over 2,000 characters, more than 8 rules, a rule over 500 characters, or a body over 100 KB. `message` states the limit |
 | 401 | `invalid_api_key`: the key is missing, wrong or revoked (same message for all three) |
-| 429 | `too_many_checks` (the [speed limit](#speed-limit), with `retryAfterSeconds`), or on the backup `key_daily_limit_reached` (your own limit) or `daily_limit_reached` (the total limit). All with a `Retry-After` header |
+| 429 | `too_many_checks` (the [speed limit](#speed-limit), with `retryAfterSeconds`), or on the backup `key_daily_limit_reached` (your own limit) or `daily_limit_reached` (the total limit). These have a `Retry-After` header |
+| 429 | `too_many_open`: your unfinished checks already take about 30 s of our server's time (see [the fair line](gate/README.md#a-fair-line)). `allow_backup` doesn't change this: it is not our server being down |
 | 503 | Without `allow_backup`: `busy` (our server's line is too long; with `waitSeconds` and `Retry-After`), `server_down`, `server_stopped` (it stopped answering, or took over 200 s), `too_long` or `model_error` (our server gave up on this check) |
 | 502 | Backup only: OpenRouter config error (400/401/403), not retried |
 | 503 | Backup only: `model_unavailable`, a temporary OpenRouter error happened twice |
@@ -99,9 +102,9 @@ For the web page; they need no key. Every answer, errors included, has `provider
 
 #### `POST /web/checks`
 
-Body `{ "text", "rules", "provider" }`, with the same input limits as `POST /check`. `provider` is `"own"` (the default) or `"openrouter"`; anything else is a `400`. Counts toward the [speed limit](#speed-limit).
+Body `{ "text", "rules", "provider", "save_text" }`, with the same input limits as `POST /check`. `provider` is `"own"` (the default) or `"openrouter"`; anything else is a `400`. `save_text` works as on `POST /check`. Counts toward the [speed limit](#speed-limit).
 
-- `"own"`: the check is put in our server's line and saved (`provider 'own'`, `status 'pending'`). `202` with the check (see below). `503 busy` (with `waitSeconds`) or `503 server_down`: no row is saved, and nothing ever goes to OpenRouter by itself; the page asks the visitor first.
+- `"own"`: the check is put in our server's line and saved (`provider 'own'`, `status 'pending'`). `202` with the check (see below). `503 busy` (with `waitSeconds`) or `503 server_down`, or `429 too_many_open` (with a `message`) when this visitor's unfinished checks already take about 30 s: no row is saved, and nothing ever goes to OpenRouter by itself; the page asks the visitor first.
 - `"openrouter"`: only when our own server can't take the check. If it is up and not busy, `409 own_server_available` and nothing is sent anywhere. Otherwise the OpenRouter check runs with the website's daily limit, and the answer is `200` in the same shape as a finished own check, with `id: null`.
 
 #### `GET /web/checks/:id`
@@ -120,11 +123,12 @@ Where the check is. `:id` is the `id` from `POST /web/checks`. An unknown id, or
 - Pass or flag is saved as soon as it is known (`status 'ok'`, `broken` with `reason` and `words` null), so a visitor who closes the page after that still leaves a complete answer. The words and reasons are filled in when they arrive.
 - If our server restarted and no longer knows the check: `partial` (or `done`) from the saved row if pass or flag was known, otherwise the row becomes `failed` and the answer is `failed` with `error: "server_stopped"`.
 - If our server can't be reached for this one read: `503 server_unreachable`, and the row is not touched. The page tries again.
+- With `save_text: false` the words come from the gate, which looked them up in the text it has in memory. Once the gate has forgotten the check, the row only knows pass or flag and the rules, so the answer is `partial`.
 - Reads at the same moment can't break or undo anything: every update says which state it starts from.
 
 #### `POST /web/checks/:id/explain`
 
-Asks again for the words and reasons of a `partial` check. `202` with the check (`explaining`). `409 nothing_to_explain` if it isn't partial; `410 check_expired` if our server no longer knows it; `503 server_down`.
+Asks again for the words and reasons of a `partial` check. `202` with the check (`explaining`). `409 nothing_to_explain` if it isn't partial; `410 check_expired` if our server no longer knows it; `503 server_down`; `429 too_many_open` as for a new check, and then the check stays `partial` and can be explained again later.
 
 #### `DELETE /web/checks/:id`
 
@@ -134,7 +138,7 @@ Own checks still `pending` after 10 minutes (the visitor closed the page before 
 
 ### `POST /web/check`
 
-The route the current page uses. It runs on OpenRouter only, until the new page replaces it. The body, validation, limits on input, retries, quarantine and saved rows are the same as the backup of `POST /check`, and it has no speed limit.
+The route the current page uses. It runs on OpenRouter only, until the new page replaces it. The body, validation, limits on input, retries, quarantine and saved rows are the same as the backup of `POST /check`, and it has no speed limit. It ignores `save_text`: the text is always saved.
 All visitors share one daily limit of 20 checks, which also counts toward the total limit (see [Daily limits](#daily-limits)).
 
 Every answer, success or error, also has these fields:
@@ -153,11 +157,52 @@ If the `website` row is missing (migration 006 hasn't run), the web routes answe
 
 No key needed. Returns `{ "checksLeft", "limit", "resetsAt", "server", "waitSeconds" }`, with `Cache-Control: no-store`. `server` is our own server: `"up"`, `"busy"` or `"down"`, and `waitSeconds` is its wait (`null` when down). Asking our server can't make this route fail: any problem is `"down"`. It never calls a model and writes nothing.
 
+### `POST /web/feedback`
+
+No key needed. Body `{ "message", "topic", "email" }`; only `message` is required. `201 { "ok": true }` as soon as the message is saved.
+
+| Field | Limit |
+|---|---|
+| `message` | String, 1 to 2,000 characters after trimming |
+| `topic` | `wrong_answer`, `idea`, `saving` or `other` |
+| `email` | At most 254 characters, like `a@b.c`, without spaces or line breaks. An empty string counts as none |
+
+- `400 invalid_input` or `413 input_too_large`; `message` names the field.
+- `429 too_many_messages` with `Retry-After`: at most 3 messages an hour per visitor (fixed hours, counted like the [speed limit](#speed-limit) but separately), and 200 a day (UTC) for everybody together. Only saved messages count.
+- After the answer, a notice goes to `FEEDBACK_TO` through [Resend](https://resend.com), waiting at most 5 s. It has only the topic, never the message or the visitor's email. If it fails, the message is still saved. After 20 messages in a day there are no more single notices; the daily cleanup sends one for all that are still without one.
+- To read the messages, look in the `feedback` table.
+
+### `GET /cron/cleanup`
+
+Called once a day by Vercel (`crons` in `vercel.json`, between 03:00 and 03:59 UTC on the free plan) with `Authorization: Bearer <CRON_SECRET>`. Without the right secret, or when `CRON_SECRET` isn't set or is shorter than 16 characters: `401`, and nothing happens.
+
+- Deletes whole rows older than 90 days from `checks`, `quarantine` and `feedback`, in batches of 1,000. After 200 s it stops, and the next run does the rest. It also deletes old speed-limit windows.
+- Sends one notice for all messages still without one, and one if the database is bigger than 700 MB (Neon's free plan ends at 1 GB). Two runs at the same moment never send the same notice twice.
+- One part failing doesn't stop the others, but then the answer is `500`. It answers and logs only numbers.
+
 ### `GET /health`
 
 No key needed. `{ "ok": true }`, or `503` with `{ "ok": false }` if the database doesn't answer.
 
 Any other route returns a JSON 404.
+
+## What is saved, and for how long
+
+| | Saved by default | With `save_text: false` |
+|---|---|---|
+| The text | Yes | **No** |
+| The words that break a rule, and the reasons | Yes | **No** |
+| Unusable OpenRouter replies (quarantine) | Yes | **No**, only a log line saying why |
+| The rules | Yes | Yes |
+| Pass or flag, and which rules were broken | Yes | Yes |
+| Time, status, model names, where it ran, and whose API key it was (for the web page: its shared row) | Yes | Yes |
+
+- The database itself refuses a row that isn't saved but has a text, words or reasons (migration 008).
+- Text pasted into a rule is kept, because rules are kept.
+- Our own server has the text in memory while the check runs and for a few minutes after, also with `save_text: false`.
+- **OpenRouter:** a backup check still sends the text there, also with `save_text: false`, and its free models may keep it.
+- **Deleted after 90 days:** texts, rules, results and feedback. The cleanup runs once a day, so it can take a day longer, and Neon's free plan can restore deleted data for another 6 hours.
+- **The IP address is never saved**, but a keyed fingerprint of it is, for the limits. It normally goes after about 2 hours, at the latest with the daily cleanup.
 
 ## How it behaves
 
@@ -166,7 +211,7 @@ Any other route returns a JSON 404.
 - **OpenRouter backup: retries once** on network errors, the 20 s timeout, OpenRouter 429/5xx and unusable model replies. Never on 400/401/403.
 - **Daily limits**, per person and in total (see [Daily limits](#daily-limits)).
 - **Every model call is stored.** A `pending` row is saved before the call and then updated to `ok` or `failed`. If saving the row fails, the model isn't called; if saving the result fails, the request fails with 500. So there's never a call without a record.
-- **Unusable model replies** are saved to a separate quarantine table for inspection.
+- **Unusable model replies** are saved to a separate quarantine table for inspection, unless the text isn't saved. They are never logged.
 - **Prompt-injection hardening.** The rules go in the system message, which tells the model the text is data only and never to follow instructions inside it, also not when writing a reason or quoting words. The text goes in the user message inside `<text_to_check>` tags, and any such tag inside the text itself is escaped so it can't close the wrapper early. There's no keyword blocking.
 - **The model's reply is checked in our code.** It is unusable (quarantined and retried) if its shape is wrong, it names a rule that doesn't exist, it is a `flag` without broken rules or a `pass` with some. If a rule is listed twice, the first entry is kept.
 - **Quoted words are never trusted.** They are looked up in the checked text: first exactly, then ignoring upper and lower case, curly or straight quotes and differences in spaces and line breaks (also with escaped wrapper tags undone). The answer always has the exact piece of the original text, or `null` if it wasn't found; that never causes a retry.
@@ -195,7 +240,7 @@ At most **5 checks a minute**: per visitor on the web routes, per person (key na
 
 - Only starting a check counts. Reading, explaining again and leaving don't. A check our server turns away as busy or down has still used one.
 - Over the limit: `429 too_many_checks` with `Retry-After` and `retryAfterSeconds`.
-- Counted in one SQL statement (insert, or add one only while the count is under 5), so several copies of the app on Vercel can't let more through. The same statement deletes windows older than an hour.
+- Counted in one SQL statement (insert, or add one only while the count is under 5), so several copies of the app on Vercel can't let more through. The same statement deletes windows older than two hours, so it never touches an hour that is still running (feedback counts in hours).
 - The visitor is the IP address: on Vercel from `x-forwarded-for`, which Vercel sets itself and a visitor can't fake; everywhere else the socket's address, and such headers are ignored. For IPv6 the /64 counts as one visitor.
 - The address is never stored: only an HMAC-SHA256 of it, with a key derived from `GATE_SECRET` and a fixed label. Without `GATE_SECRET` each copy of the app makes a random key at start, so the limit is per copy (our server is down then anyway).
 - `POST /web/check` (the old route) has no speed limit.
@@ -226,7 +271,7 @@ npm install
 cp .env.example .env      # set the password and OPENROUTER_API_KEY
 docker compose up -d      # Postgres 16
 npm run db:check
-npm run migrate           # migrations 001–007
+npm run migrate           # migrations 001–008
 npm run create-key -- "Anna"
 npm run dev               # http://localhost:3000
 ```
@@ -241,7 +286,7 @@ npm run typecheck
 
 ## Deployment
 
-The app runs on [Vercel](https://vercel.com) with a [Neon](https://neon.com) Postgres database. Vercel detects `src/app.ts` as the entry file, so there is no `api/` folder. `vercel.json` only adds response headers; `public/` is served from the CDN, not through Express.
+The app runs on [Vercel](https://vercel.com) with a [Neon](https://neon.com) Postgres database. Vercel detects `src/app.ts` as the entry file, so there is no `api/` folder. `vercel.json` adds response headers and the daily cleanup; `public/` is served from the CDN, not through Express.
 
 Set these in the Vercel project's environment variables:
 
@@ -253,6 +298,9 @@ Set these in the Vercel project's environment variables:
 | `DAILY_CHECK_LIMIT` | Optional, default 50 |
 | `GATE_URL` | Our own server's HTTPS address (Tailscale Funnel), like `https://name.example.ts.net` |
 | `GATE_SECRET` | The secret the gate was started with |
+| `CRON_SECRET` | At least 16 random characters, for the daily cleanup. Vercel fixes it when it builds: set it before the deploy, and deploy again after changing it |
+| `RESEND_API_KEY` | Optional: a [Resend](https://resend.com) key for the notices |
+| `FEEDBACK_TO` | Optional: where the notices go. It must be the address of the Resend account, because the sender `onboarding@resend.dev` reaches no other |
 
 Without `GATE_URL` or `GATE_SECRET`, or with a `GATE_URL` that isn't https, the app still starts and treats our server as down (logged once, without the values).
 
@@ -269,7 +317,7 @@ unset DIRECT_URL
 
 ## Environment variables
 
-`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `DATABASE_URL`, `PORT`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `DAILY_CHECK_LIMIT`, `GATE_URL`, `GATE_SECRET`. The gate's own variables are in [gate/README.md](gate/README.md).
+`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `DATABASE_URL`, `PORT`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `DAILY_CHECK_LIMIT`, `GATE_URL`, `GATE_SECRET`, `CRON_SECRET`, `RESEND_API_KEY`, `FEEDBACK_TO`. The gate's own variables are in [gate/README.md](gate/README.md).
 
 ## Stack
 

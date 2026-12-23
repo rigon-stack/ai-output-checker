@@ -2,6 +2,8 @@
 // Nothing the gate sends is passed on: every answer is read field by field, checked, and rebuilt as our own object.
 // Anything unexpected counts as a gate error. The secret, the gate's address and the checked text are never logged.
 import { cleanReason, type BrokenRule } from "./checker.js";
+import { charCount, MAX_TEXT_CHARS } from "./limits.js";
+import { logOnce } from "./log.js";
 import { findWords } from "./words.js";
 
 const STATUS_TIMEOUT_MS = 3_000;
@@ -16,14 +18,6 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /* ---------- settings ---------- */
 
 type Settings = { base: URL; secret: string };
-
-// Each problem with the settings is logged once per process, without the values.
-const logged = new Set<string>();
-function logOnce(message: string): void {
-  if (logged.has(message)) return;
-  logged.add(message);
-  console.error(message);
-}
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -109,9 +103,9 @@ function errorKind(err: unknown): string {
   return typeof cause?.code === "string" && /^[A-Z_]+$/.test(cause.code) ? cause.code : "network error";
 }
 
-// The gate's own error code, if the body is { error: "..." }.
+// The gate's own error code, if the body is { error: "..." }. It is logged, so only something that looks like a code.
 const errorCode = (body: unknown) =>
-  isObject(body) && typeof body.error === "string" ? body.error : null;
+  isObject(body) && typeof body.error === "string" && /^[a-z_]{1,40}$/.test(body.error) ? body.error : null;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -149,10 +143,11 @@ const STATES = new Set<GateState>(["waiting", "deciding", "explaining", "done", 
 const ERRORS = new Set<GateError>(["too_long", "server_down", "model_error"]);
 
 // Builds our own object from the gate's view of a check, or returns null if anything doesn't fit.
-// text and rules are what we sent: positions must be inside the rules, and words are looked up in the text.
-export function readGateCheck(value: unknown, text: string, rules: string[], expectedId?: string): GateCheck | null {
+// text and rules are what we sent: positions must be inside the rules, and words are looked up in the text. text is
+// null when the visitor asked us not to save it and it is gone here; then the gate has looked the words up.
+export function readGateCheck(value: unknown, text: string | null, rules: string[], expectedId?: string): GateCheck | null {
   if (!isObject(value)) return nonsense("a check that is not an object");
-  const { id, state, place, waitSeconds, result, broken, details, error, models } = value;
+  const { id, state, place, waitSeconds, result, broken, details, error, models, exactWords } = value;
   if (typeof id !== "string" || !UUID.test(id)) return nonsense("a check id that is not a UUID");
   if (expectedId !== undefined && id.toLowerCase() !== expectedId.toLowerCase()) return nonsense("another check's id");
   if (typeof state !== "string" || !STATES.has(state as GateState)) return nonsense("an unknown state");
@@ -194,7 +189,7 @@ export function readGateCheck(value: unknown, text: string, rules: string[], exp
   let explained: BrokenRule[] | null = null;
   if (details !== null && details !== undefined) {
     if (!(s === "done" && result === "flag")) return nonsense(`words and reasons while ${s}`);
-    explained = readDetails(details, positions!, text);
+    explained = readDetails(details, positions!, text, exactWords === true);
     if (!explained) return null;
   } else if (s === "done" && result === "flag") {
     return nonsense("done without words and reasons");
@@ -214,8 +209,9 @@ export function readGateCheck(value: unknown, text: string, rules: string[], exp
 }
 
 // The words and reasons: exactly one entry per broken rule. Words go through findWords against the original text,
-// reasons through the same cleaning and length cut as OpenRouter's.
-function readDetails(details: unknown, positions: number[], text: string): BrokenRule[] | null {
+// reasons through the same cleaning and length cut as OpenRouter's. Without the text, the gate's words are used, but
+// only from a gate that says they are exact pieces of it (exactWords); an older one sends the model's own copy.
+function readDetails(details: unknown, positions: number[], text: string | null, exactWords: boolean): BrokenRule[] | null {
   if (!Array.isArray(details) || details.length !== positions.length) return nonsense("not one explanation per broken rule");
   const byRule = new Map<number, BrokenRule>();
   for (const item of details) {
@@ -224,7 +220,9 @@ function readDetails(details: unknown, positions: number[], text: string): Broke
     if (!isCount(rule) || !positions.includes(rule) || byRule.has(rule)) return nonsense("an explanation for the wrong rule");
     if (typeof reason !== "string" || reason.trim() === "") return nonsense("an explanation without a reason");
     if (words !== null && typeof words !== "string") return nonsense("words that are not text");
-    byRule.set(rule, { rule, reason: cleanReason(reason), words: findWords(text, words) });
+    if (words !== null && charCount(words) > MAX_TEXT_CHARS) return nonsense("words longer than any text");
+    const found = text !== null ? findWords(text, words) : exactWords && words?.trim() ? words : null;
+    byRule.set(rule, { rule, reason: cleanReason(reason), words: found });
   }
   return positions.map((rule) => byRule.get(rule)!);
 }
@@ -255,12 +253,19 @@ export async function serverStatus(): Promise<ServerStatus> {
   }
 }
 
-export type Created = { kind: "created"; check: GateCheck } | Unavailable;
+// This visitor's unfinished checks already take enough of our server's time.
+export type TooManyOpen = { kind: "too_many_open" };
+export type Created = { kind: "created"; check: GateCheck } | TooManyOpen | Unavailable;
+
+const isTooManyOpen = (reply: { status: number; body: unknown }) =>
+  reply.status === 429 && errorCode(reply.body) === "too_many_open";
 
 // Puts a new check in the line. text and rules must already be validated (our limits match the gate's).
-export async function createCheck(text: string, rules: string[], signal?: AbortSignal): Promise<Created> {
-  const reply = await request("/jobs", "POST", CREATE_TIMEOUT_MS, { text, rules }, signal);
+// visitor is the code from src/speed.ts, never an address; the gate uses it to keep the line fair.
+export async function createCheck(text: string, rules: string[], visitor: string, signal?: AbortSignal): Promise<Created> {
+  const reply = await request("/jobs", "POST", CREATE_TIMEOUT_MS, { text, rules, visitor }, signal);
   if (!reply.ok) return DOWN;
+  if (isTooManyOpen(reply)) return { kind: "too_many_open" };
   if (reply.status === 503 && errorCode(reply.body) === "busy") {
     const wait = isObject(reply.body) ? reply.body.waitSeconds : undefined;
     return isCount(wait) ? { kind: "busy", waitSeconds: wait } : (nonsense("busy without a wait") ?? DOWN);
@@ -288,7 +293,7 @@ export async function createCheck(text: string, rules: string[], signal?: AbortS
 // unreachable: no usable answer this time; it may be a short hiccup, so nothing is decided from it.
 export type Read = { kind: "check"; check: GateCheck } | { kind: "unknown" } | { kind: "unreachable" };
 
-export async function readCheck(id: string, text: string, rules: string[], signal?: AbortSignal): Promise<Read> {
+export async function readCheck(id: string, text: string | null, rules: string[], signal?: AbortSignal): Promise<Read> {
   const reply = await request(`/jobs/${id}`, "GET", READ_TIMEOUT_MS, undefined, signal);
   if (!reply.ok) return { kind: "unreachable" };
   if (reply.status === 404 && errorCode(reply.body) === "unknown_job") return { kind: "unknown" };
@@ -301,14 +306,16 @@ export type Explained =
   | { kind: "check"; check: GateCheck }
   | { kind: "unknown" }
   | { kind: "nothing_to_explain" }
+  | TooManyOpen
   | { kind: "down" };
 
 // Asks once more for the words and reasons of a partial check.
-export async function explainAgain(id: string, text: string, rules: string[], signal?: AbortSignal): Promise<Explained> {
+export async function explainAgain(id: string, text: string | null, rules: string[], signal?: AbortSignal): Promise<Explained> {
   const reply = await request(`/jobs/${id}/explain`, "POST", READ_TIMEOUT_MS, undefined, signal);
   if (!reply.ok) return DOWN;
   const code = errorCode(reply.body);
   if (reply.status === 404 && code === "unknown_job") return { kind: "unknown" };
+  if (isTooManyOpen(reply)) return { kind: "too_many_open" };
   if (reply.status === 409 && code === "nothing_to_explain") return { kind: "nothing_to_explain" };
   if (reply.status !== 202) return DOWN;
   const check = readGateCheck(reply.body, text, rules, id);

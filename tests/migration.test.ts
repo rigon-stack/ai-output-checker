@@ -1,4 +1,4 @@
-// Migration 007 (and 005's status list): safe to run twice, and the code that is live before the deploy keeps working.
+// Migrations 007 (and 005's status list) and 008: safe to run twice, and the code that is live before the deploy keeps working.
 // Each test builds its own database in a schema of its own, so the shared tables are never touched.
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
@@ -112,5 +112,72 @@ test("007's rules: provider, job_id and status", async () => {
       "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'speed_limits' ORDER BY column_name",
     );
     assert.deepEqual(table.rows.map((r) => r.column_name), ["bucket", "count", "window_start"]);
+  });
+});
+
+// The own-server queries of the code that is live before 008, copied as they are.
+async function liveOwnCode(db: pg.PoolClient): Promise<void> {
+  const own = "job_id = $1 AND provider = 'own'";
+  const jobId = randomUUID();
+  await db.query(
+    "INSERT INTO checks (text, rules, status, api_key_id, provider, job_id) VALUES ($1, $2, 'pending', NULL, 'own', $3)",
+    ["live code", JSON.stringify(["be nice"]), jobId],
+  );
+  await db.query(
+    `UPDATE checks SET status = 'ok', result = $2, broken = $3, reasons = '[]'::jsonb, model = $4 WHERE ${own} AND status = 'pending'`,
+    [jobId, "flag", '[{"rule":0,"reason":null,"words":null}]', "d3:4b"],
+  );
+  await db.query(
+    `UPDATE checks SET status = 'ok', result = 'flag', broken = $2, reasons = $3, model = $4
+     WHERE ${own} AND (status = 'pending' OR (status = 'ok' AND result = 'flag' AND reasons = '[]'::jsonb))`,
+    [jobId, '[{"rule":0,"reason":"Rude.","words":"live"}]', '["Rude."]', "d3:4b + gemma4:e4b"],
+  );
+  const { rows } = await db.query(`SELECT text, rules, status, result, broken, reasons, model FROM checks WHERE ${own}`, [jobId]);
+  assert.deepEqual([rows[0].text, rows[0].reasons], ["live code", ["Rude."]]);
+  await db.query("INSERT INTO quarantine (text, rules, raw_reply, reason) VALUES ($1, $2, $3, $4)", ["live code", "[]", "raw", "why"]);
+  await db.query(
+    `UPDATE checks SET status = 'left' WHERE provider = 'own' AND status = 'pending' AND created_at < now() - interval '10 minutes'`,
+  );
+}
+
+test("a database that stopped at 007: 008 keeps its rows and the live code, and can run again", async () => {
+  await inFreshSchema(async (db) => {
+    await migrate(db, "007_own_server.sql");
+    await oldCode(db);
+    await liveOwnCode(db);
+    await migrate(db);
+    // A row without text must survive another run of every migration, 001's NOT NULL included.
+    await db.query("INSERT INTO checks (text, text_saved, rules, status) VALUES (NULL, false, '[]', 'pending')");
+    await migrate(db);
+    await oldCode(db);
+    await liveOwnCode(db);
+    const { rows } = await db.query("SELECT text_saved, count(*)::int AS n FROM checks GROUP BY 1 ORDER BY 1");
+    assert.deepEqual(rows, [{ text_saved: false, n: 1 }, { text_saved: true, n: 4 }]);
+  });
+});
+
+test("008's rules: no text, words or reasons on a row that isn't saved", async () => {
+  await inFreshSchema(async (db) => {
+    await migrate(db);
+    const insert = (text: string | null, saved: boolean, broken: unknown = null, reasons: string[] = []) =>
+      db.query("INSERT INTO checks (text, text_saved, rules, status, broken, reasons) VALUES ($1, $2, '[]', 'ok', $3, $4)", [
+        text,
+        saved,
+        broken && JSON.stringify(broken),
+        JSON.stringify(reasons),
+      ]);
+    const slot = { rule: 0, reason: null, words: null };
+    await insert(null, false);
+    await insert(null, false, [slot, { ...slot, rule: 1 }]);
+    await insert("text", true, [{ rule: 0, reason: "Why.", words: "text" }], ["Why."]);
+    const refused = (run: Promise<unknown>, constraint: string) =>
+      assert.rejects(run, (err: { constraint?: string }) => err.constraint === constraint);
+    await refused(insert("text", false), "checks_text_only_if_saved");
+    await refused(insert(null, true), "checks_text_only_if_saved");
+    await refused(insert(null, false, [slot], ["Why."]), "checks_no_words_if_not_saved");
+    await refused(insert(null, false, [slot, { ...slot, words: "text" }]), "checks_no_words_if_not_saved");
+    await refused(insert(null, false, [{ ...slot, reason: "Why." }]), "checks_no_words_if_not_saved");
+    const { rows } = await db.query("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname LIKE '%_created_at' ORDER BY 1");
+    assert.deepEqual(rows.map((r) => r.indexname), ["checks_created_at", "feedback_created_at", "quarantine_created_at"]);
   });
 });

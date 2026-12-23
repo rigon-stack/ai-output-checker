@@ -303,9 +303,9 @@ test("two reads at the same moment, and an old state after a newer one, never un
   // The gate's answer to an earlier read arrives late: explaining, waiting, failed. The row keeps the newer state.
   const check = (fields: View): GateCheck =>
     ({ id: body.id, place: 0, waitSeconds: 0, result: null, broken: null, details: null, error: null, models: MODELS, ...fields }) as GateCheck;
-  await recordCheck(check({ state: "explaining", result: "flag", broken: [0] }));
-  await recordCheck(check({ state: "partial", result: "flag", broken: [0], error: "model_error" }));
-  await recordCheck(check({ state: "failed", error: "server_down" }));
+  await recordCheck(check({ state: "explaining", result: "flag", broken: [0] }), true);
+  await recordCheck(check({ state: "partial", result: "flag", broken: [0], error: "model_error" }), true);
+  await recordCheck(check({ state: "failed", error: "server_down" }), true);
   assert.deepEqual(await row(body.id), done);
   gate.set(body.id, EXPLAINING);
   await read(body.id);
@@ -315,7 +315,7 @@ test("two reads at the same moment, and an old state after a newer one, never un
   const second = await start({ text: marked(), rules: RULES });
   const flag = check({ id: second.body.id, state: "explaining", result: "flag", broken: [0] });
   const full = check({ id: second.body.id, state: "done", result: "flag", broken: [0], details: EXPLAINED });
-  await Promise.all([recordCheck(full), recordCheck(flag), recordCheck(flag), recordCheck(full), recordCheck(flag)]);
+  await Promise.all([recordCheck(full, true), recordCheck(flag, true), recordCheck(flag, true), recordCheck(full, true), recordCheck(flag, true)]);
   assert.deepEqual((await row(second.body.id)).broken, EXPLAINED);
 });
 

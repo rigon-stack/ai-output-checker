@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { findWords } from "../src/words.js";
+import { WORD_CASES } from "./word-cases.js";
 
 test("an exact match returns the words", () => {
   assert.equal(findWords("You will lose 10 kg, guaranteed.", "guaranteed"), "guaranteed");
@@ -50,5 +52,19 @@ test("the result is always a piece of the original text", () => {
   for (const words of ["ünïcode 😀 text", '"quotes" and', "İSTANBUL", "😀"]) {
     const found = findWords(text, words);
     assert.ok(found !== null && text.includes(found), `for ${words}: ${found}`);
+  }
+});
+
+// The gate is one file that starts when it is imported, so its copy is cut out of it instead.
+test("the gate's copy of findWords gives the same answers for the shared list", async () => {
+  const gate = await readFile(new URL("../gate/gate.mjs", import.meta.url), "utf8");
+  const copy = /\/\* -+ words: start -+ \*\/\n([\s\S]+?)\/\* -+ words: end -+ \*\//.exec(gate)?.[1];
+  assert.ok(copy, "gate.mjs has the marked part");
+  const { findWords: gateFindWords } = (await import(`data:text/javascript,${encodeURIComponent(`${copy}\nexport { findWords };`)}`)) as {
+    findWords: typeof findWords;
+  };
+  for (const [text, words, expected] of WORD_CASES) {
+    assert.equal(findWords(text, words), expected, `src/words.ts: ${JSON.stringify([text, words])}`);
+    assert.equal(gateFindWords(text, words), expected, `gate.mjs: ${JSON.stringify([text, words])}`);
   }
 });

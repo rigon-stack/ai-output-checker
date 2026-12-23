@@ -17,6 +17,13 @@ export function tooManyChecks(retryAfterSeconds: number): Answer {
   };
 }
 
+// 429 too_many_open, when this visitor's unfinished checks already take enough of our server's time. Not our server
+// being down, so nothing goes to OpenRouter because of it.
+export const tooManyOpen = (): Answer => ({
+  status: 429,
+  body: { error: "too_many_open", message: "You already have checks running. Please wait until one of them is done." },
+});
+
 export type OwnUnavailableError = "busy" | "server_down" | "server_stopped" | "too_long" | "model_error";
 
 // 503 when our own server can't give an answer and nothing else was tried. busy carries the wait, also as Retry-After.

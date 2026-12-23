@@ -26,14 +26,15 @@ export class ModelUnavailableError extends ModelError {
   override name = "ModelUnavailableError";
 }
 
-// Thrown when the model answered but its reply can't be used; carries the reply so it can be quarantined.
+// Thrown when the model answered but its reply can't be used; carries the reply so it can be quarantined. The reply can
+// quote the checked text, so it is never in the message, and the reason never quotes it either: both are logged.
 export class UnusableReplyError extends ModelError {
   override name = "UnusableReplyError";
   constructor(
     readonly reason: string,
     readonly rawReply: string,
   ) {
-    super(`${reason}: ${rawReply}`);
+    super(reason);
   }
 }
 
@@ -73,7 +74,7 @@ function readModelReply(value: unknown, ruleCount: number): ModelReply {
     }
     const { rule, reason, words = null } = item as Record<string, unknown>;
     if (typeof rule !== "number" || !Number.isInteger(rule) || rule < 1 || rule > ruleCount) {
-      return fail(`Model reply named rule ${JSON.stringify(rule)}, but there are ${ruleCount} rules`);
+      return fail(`Model reply named a rule that doesn't exist (there are ${ruleCount})`);
     }
     if (typeof reason !== "string" || reason.trim() === "") return fail("Model reply had a broken entry without a reason");
     // A missing words key counts as null; any other type is unusable.
@@ -177,12 +178,12 @@ export async function checkText(
       }
       // 429 and 5xx are usually temporary; other 4xx (bad key, bad request) will fail the same way again.
       const retry = response.status === 429 || response.status >= 500;
-      return { ok: false, retry, error: new ModelError(`OpenRouter request failed: ${response.status} ${bodyText}`) };
+      return { ok: false, retry, error: new ModelError(`OpenRouter request failed: ${response.status}`) };
     } catch (err) {
       // Our own abort means the timeout fired; anything else thrown by fetch is a network error.
       const error = controller.signal.aborted
         ? new ModelError(`OpenRouter request timed out after ${timeoutMs}ms`)
-        : new ModelError(`OpenRouter request failed: ${(err as Error).message}`);
+        : new ModelError(`OpenRouter request failed: ${networkProblem(err)}`);
       return { ok: false, retry: true, error };
     } finally {
       clearTimeout(timer);
@@ -205,18 +206,28 @@ export async function checkText(
   }
 }
 
+// The code of a network error, like ECONNRESET. Its message is not ours, so it isn't used.
+function networkProblem(err: unknown): string {
+  const code = (err as { cause?: { code?: unknown } } | undefined)?.cause?.code;
+  return typeof code === "string" && /^[A-Z_]+$/.test(code) ? code : "network error";
+}
+
+// The model's name is saved and logged, so anything that doesn't look like one counts as unknown.
+const MODEL_NAME = /^[\w.:/@~+-]{1,100}$/;
+
 // Turns a successful OpenRouter response body into a result, or throws if it can't be used.
 // The words the model quoted are looked up in the original text; one that isn't found becomes null, never a retry.
 function parseReply(bodyText: string, text: string, ruleCount: number): CheckOutcome {
-  let data: { model?: string; choices?: { message?: { content?: string } }[] };
+  let data: { model?: unknown; choices?: { message?: { content?: string } }[] };
   try {
     data = JSON.parse(bodyText);
   } catch {
-    throw new ModelError(`OpenRouter response was not valid JSON: ${bodyText}`);
+    throw new ModelError("OpenRouter response was not valid JSON");
   }
   // openrouter/free routes to whichever free model is available, so log which one answered.
-  console.log(`checkText answered by ${data.model ?? "unknown model"}`);
-  const content = data.choices?.[0]?.message?.content;
+  const model = typeof data?.model === "string" && MODEL_NAME.test(data.model) ? data.model : null;
+  console.log(`checkText answered by ${model ?? "unknown model"}`);
+  const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string") {
     throw new ModelError("OpenRouter response had no message content");
   }
@@ -238,5 +249,5 @@ function parseReply(bodyText: string, text: string, ruleCount: number): CheckOut
     reason: cleanReason(entry.reason),
     words: findWords(text, entry.words),
   }));
-  return { result: reply.result, reasons: broken.map((entry) => entry.reason), broken, model: data.model ?? null };
+  return { result: reply.result, reasons: broken.map((entry) => entry.reason), broken, model };
 }

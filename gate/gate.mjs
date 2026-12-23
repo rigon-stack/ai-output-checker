@@ -3,7 +3,7 @@
 // writes a text to disk or to the log. A text lives in memory while its check runs and for a short time after.
 //
 //   GET    /status            is the server ready, how long is the wait
-//   POST   /jobs              {text, rules} -> a new check and its place in line
+//   POST   /jobs              {text, rules, visitor?} -> a new check and its place in line
 //   GET    /jobs/:id          where the check is: waiting, deciding, explaining, done, partial or failed
 //   POST   /jobs/:id/explain  try again for the words and the reasons only
 //   DELETE /jobs/:id          leave the line, or forget a finished check
@@ -34,9 +34,12 @@ const MAX_RULE = 500;
 const MAX_BODY = 64 * 1024;
 // A new check is turned away when it would wait longer than this; the caller gets the time to try again.
 const MAX_WAIT_S = num("MAX_WAIT_SECONDS", 60);
+// A visitor's second check is turned away when all their unfinished ones, with the new one, take longer than this.
+const VISITOR_S = num("VISITOR_SECONDS", 30);
 const STEP_MS = num("STEP_TIMEOUT_MS", 60_000);
-// Nobody asked about a check for this long: the visitor is gone, so it loses its place.
-const ABANDONED_MS = num("ABANDONED_MS", 15_000);
+// Nobody asked about a check for this long: the visitor is gone, so it loses its place. Long enough for somebody who
+// looks at a message on the phone for a moment.
+const ABANDONED_MS = num("ABANDONED_MS", 30_000);
 // How long a finished check can still be read.
 const KEEP_MS = num("KEEP_MS", 5 * 60_000);
 const PING_MS = num("PING_MS", 20_000);
@@ -105,7 +108,84 @@ Reply with ONLY a JSON object, with one entry per rule.`;
 const WRAPPER_TAG = /<\s*\/?\s*text_to_check\b[^<>]*>?/gi;
 const neutralize = (text) => text.replace(WRAPPER_TAG, (tag) => tag.replace(/</g, "&lt;").replace(/>/g, "&gt;"));
 
-// The words and the reason for every broken rule. The site looks the words up in the text again before showing them.
+/* ---------- words: start ---------- */
+// The model's copy of the words is never trusted: what is sent back is always an exact piece of the text, or null.
+// This is a copy of the logic in src/words.ts, because the gate is one file: change both together. tests/words.test.ts
+// takes everything between "words: start" and "words: end" and runs the same cases through both.
+
+// Curly and other typographic quotes, compared as the straight ones.
+const QUOTES = {
+  "\u2018": "'",
+  "\u2019": "'",
+  "\u201A": "'",
+  "\u201B": "'",
+  "\u201C": '"',
+  "\u201D": '"',
+  "\u201E": '"',
+  "\u201F": '"',
+};
+
+// A loose form of a string for comparing, plus where each of its UTF-16 units came from in the original:
+// lower case, straight quotes, and every run of whitespace (spaces, tabs, line breaks) as one space.
+function loosen(original) {
+  let chars = "";
+  const starts = [];
+  const ends = [];
+  let i = 0;
+  for (const ch of original) {
+    const end = i + ch.length;
+    if (/\s/u.test(ch)) {
+      if (chars.endsWith(" ")) ends[ends.length - 1] = end;
+      else {
+        chars += " ";
+        starts.push(i);
+        ends.push(end);
+      }
+    } else {
+      // Lowercased one character at a time, the same way for the text and the words. A character that becomes
+      // more than one unit (like "İ") maps every unit back to the whole original character.
+      const loose = QUOTES[ch] ?? ch.toLowerCase();
+      for (let u = 0; u < loose.length; u++) {
+        starts.push(i);
+        ends.push(end);
+      }
+      chars += loose;
+    }
+    i = end;
+  }
+  return { chars, starts, ends };
+}
+
+// Wrapper tags in the text are escaped before the model sees them, so the model may quote the escaped form.
+function unescapeWrapperTags(words) {
+  return words.replace(/&lt;/g, "<").replace(/&gt;/g, ">");
+}
+
+// The exact piece of `text` that `words` points at, or null if it can't be found.
+// First an exact match, then a loose one (see loosen), each also tried with escaped angle brackets undone.
+function findWords(text, words) {
+  if (words === null) return null;
+  const trimmed = words.trim();
+  if (trimmed === "") return null;
+  const candidates = [trimmed];
+  const unescaped = unescapeWrapperTags(trimmed);
+  if (unescaped !== trimmed) candidates.push(unescaped);
+
+  for (const candidate of candidates) {
+    if (text.includes(candidate)) return candidate;
+  }
+  const looseText = loosen(text);
+  for (const candidate of candidates) {
+    const needle = loosen(candidate).chars.trim();
+    if (needle === "") continue;
+    const at = looseText.chars.indexOf(needle);
+    if (at !== -1) return text.slice(looseText.starts[at], looseText.ends[at + needle.length - 1]);
+  }
+  return null;
+}
+/* ---------- words: end ---------- */
+
+// The words and the reason for every broken rule.
 async function explain(text, rules, broken, signal) {
   const entry = {
     type: "object",
@@ -141,7 +221,7 @@ async function explain(text, rules, broken, signal) {
     if (typeof reason !== "string" || !reason.trim() || (words !== null && typeof words !== "string")) {
       throw new StepError("model_error", "gemma left a rule without a usable reason");
     }
-    return { rule: i, words, reason: reason.trim() };
+    return { rule: i, words: findWords(text, words), reason: reason.trim() };
   });
 }
 
@@ -159,7 +239,7 @@ function warm() {
       ready = true;
     } catch (err) {
       ready = false;
-      log("not ready:", err.message);
+      log("not ready:", err instanceof StepError ? err.message : (err.cause?.code ?? err.name));
     } finally {
       warming = null;
       pump();
@@ -205,6 +285,22 @@ function waitSeconds(count = line.length) {
   if (deciding) total += Math.max(1, decideSeconds(deciding) * pace.decide - (Date.now() - deciding.stepAt) / 1000);
   for (const job of line.slice(0, count)) total += decideSeconds(job) * pace.decide;
   return Math.ceil(total);
+}
+
+// Seconds this unfinished check still needs from the model it is waiting for or running on: d3 before pass or flag, gemma
+// after it.
+function secondsLeft(job) {
+  const expected = job.state === "explaining" ? explainSeconds(job) * pace.explain : decideSeconds(job) * pace.decide;
+  const running = job === deciding || job === explaining;
+  return running ? Math.max(1, expected - (Date.now() - job.stepAt) / 1000) : expected;
+}
+
+// The fair line: may this visitor have `seconds` more of work, for `job`, next to their other unfinished checks? Their
+// only check always may. Without a visitor there is nothing to compare, so it may too.
+function fits(job, seconds) {
+  if (!job.visitor) return true;
+  const others = [...jobs.values()].filter((other) => other !== job && other.visitor === job.visitor && !other.endedAt);
+  return others.length === 0 || others.reduce((total, other) => total + secondsLeft(other), seconds) <= VISITOR_S;
 }
 
 function finish(job, state, error) {
@@ -293,7 +389,8 @@ function send(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-// What the site may see about a check. The text and the rules never go back.
+// What the site may see about a check. The text, the rules and the visitor never go back. exactWords tells the site that
+// the words are exact pieces of the text, so it can use them when it has no text to look them up in.
 function view(job) {
   const place = line.indexOf(job);
   return {
@@ -306,6 +403,7 @@ function view(job) {
     details: job.details,
     error: job.error,
     models: { decider: DECIDER, explainer: EXPLAINER },
+    exactWords: true,
   };
 }
 
@@ -327,13 +425,15 @@ function readBody(req) {
 const length = (value) => [...value].length;
 function problem(body) {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return "body must be a JSON object";
-  const { text, rules } = body;
+  const { text, rules, visitor } = body;
   if (typeof text !== "string" || !text.trim()) return "text must be a string and not empty";
   if (length(text) > MAX_TEXT) return `text must be at most ${MAX_TEXT} characters`;
   if (!Array.isArray(rules) || rules.length < 1 || rules.length > MAX_RULES) return `rules must be 1 to ${MAX_RULES} strings`;
   for (const rule of rules) {
     if (typeof rule !== "string" || !rule.trim() || length(rule) > MAX_RULE) return `every rule must be 1 to ${MAX_RULE} characters`;
   }
+  // A code the site makes up for each visitor, never an address. It isn't logged or sent back.
+  if (visitor !== undefined && (typeof visitor !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(visitor))) return "visitor must be 1 to 64 letters and digits";
   return null;
 }
 
@@ -349,11 +449,13 @@ async function newJob(req, res) {
   const wrong = problem(body);
   if (wrong) return send(res, 400, { error: "invalid_input", message: wrong });
   if (!ready) return send(res, 503, { error: "not_ready" });
-  const wait = waitSeconds();
-  if (wait > MAX_WAIT_S) return send(res, 503, { error: "busy", waitSeconds: wait });
 
   const now = Date.now();
-  const job = { id: randomUUID(), text: body.text, rules: body.rules, state: "waiting", result: null, broken: null, details: null, error: null, createdAt: now, seenAt: now, endedAt: 0 };
+  const job = { id: randomUUID(), text: body.text, rules: body.rules, visitor: body.visitor ?? null, state: "waiting", result: null, broken: null, details: null, error: null, createdAt: now, seenAt: now, endedAt: 0 };
+  // Before busy: a visitor whose own checks fill the line hears that, not that the server is busy.
+  if (!fits(job, decideSeconds(job) * pace.decide)) return send(res, 429, { error: "too_many_open" });
+  const wait = waitSeconds();
+  if (wait > MAX_WAIT_S) return send(res, 503, { error: "busy", waitSeconds: wait });
   jobs.set(job.id, job);
   line.push(job);
   pump();
@@ -387,6 +489,8 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && last === "explain") {
       if (job.state !== "partial") return send(res, 409, { error: "nothing_to_explain" });
       if (!ready) return send(res, 503, { error: "not_ready" });
+      // The same fair line as for a new check. Turned away, the check stays partial and can be explained again later.
+      if (!fits(job, explainSeconds(job) * pace.explain)) return send(res, 429, { error: "too_many_open" });
       Object.assign(job, { state: "explaining", error: null, endedAt: 0 });
       toExplain.push(job);
       pump();
@@ -394,7 +498,7 @@ const server = createServer(async (req, res) => {
     }
     send(res, 404, { error: "not_found" });
   } catch (err) {
-    log("request failed:", err.message);
+    log("request failed:", err.code ?? err.name);
     if (!res.headersSent) send(res, 500, { error: "internal_error" });
     else res.end();
   }

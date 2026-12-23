@@ -118,7 +118,8 @@ test("the line: places, times, leaving, and busy when it's too long", async () =
 });
 test("a visitor who is gone loses the place, a finished check is forgotten", async () => {
   mode = { decideMs: 1100 };
-  await call("POST", "/jobs", AD); const b = await call("POST", "/jobs", AD);
+  // Two before it, so b can't be done before the gate notices that nobody asks about it.
+  await call("POST", "/jobs", AD); await call("POST", "/jobs", AD); const b = await call("POST", "/jobs", AD);
   await sleep(2800);
   assert.equal((await call("GET", `/jobs/${b.body.id}`)).status, 404);
   assert.equal((await call("GET", "/status")).body.waiting, 0);

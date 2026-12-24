@@ -59,13 +59,15 @@ export function visitorAddress(raw: string | undefined): string | null {
 
 // On Vercel the visitor's address is in x-forwarded-for, which Vercel overwrites itself, so a visitor can't fake it
 // (https://vercel.com/docs/headers/request-headers). Everywhere else headers are ignored and the socket is the visitor.
-function addressOf(req: Request): string {
+// null if there is no usable address.
+export function knownAddress(req: Request): string | null {
   const raw = process.env.VERCEL
     ? String(req.headers["x-forwarded-for"] ?? "").split(",")[0]
     : req.socket.remoteAddress;
-  // Without a usable address everyone shares one bucket: stricter, never a way around the limit.
-  return visitorAddress(raw) ?? "unknown";
+  return visitorAddress(raw);
 }
+// Without a usable address everyone shares one bucket: stricter, never a way around the limit.
+const addressOf = (req: Request) => knownAddress(req) ?? "unknown";
 
 export const visitorOf = (req: Request) => bucket("visitor", addressOf(req));
 // The same visitor in a bucket of its own, so messages and checks never use up each other.

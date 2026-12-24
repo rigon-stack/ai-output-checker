@@ -3,6 +3,7 @@
 // text nodes), never as HTML.
 import { HELP, command, parse } from './cli.js';
 import { MAX_RULES, TEXT, addTyped, banner, checkAction, createFlow, createGuard, feedbackProblem, lines, notice, readForm, resultOf, ruleCount, sendFeedback, textCount } from './flow.js';
+import { arrivedFrom, createNotes, createSwitch } from './notes.js';
 import { startTheme } from './theme-buttons.js';
 
 const root = document.documentElement;
@@ -47,6 +48,9 @@ function sample(k) {
   return { ex: k, text: s.segs.map((x) => x[0]).join(''), rules: s.rules.slice(), verdict: s.verdict, segs: s.segs,
     notes: s.verdict === 'Pass' ? [{ why: 'No rules broken.', rule: '', mark: 0 }] : s.notes };
 }
+
+// The page opens with an example already filled in, so a click on Check isn't always a text of the visitor's own.
+const EXAMPLE_TEXTS = Object.keys(SAMPLES).map((k) => sample(k).text);
 
 const storage = {
   set(key, value) { try { window.localStorage.setItem(key, value); } catch (e) { /* not available: nothing is remembered */ } },
@@ -585,12 +589,26 @@ function renderCli(st, busy) {
   if (lost) typeAgain();
 }
 
+// ---------- counting visits ----------
+// What is sent, and what never is, is in notes.js.
+const counting = createSwitch({ location: window.location, history: window.history, storage: () => window.localStorage });
+const notes = createNotes({ fetch: env.fetch, now, view: () => state.view, off: counting.off });
+const uncounted = $('uncounted');
+function countAgain() {
+  counting.on();
+  uncounted.hidden = true;
+  // The button is gone, so the focus goes to the link next to it.
+  document.querySelector('.foot-nav a').focus({ preventScroll: true });
+  notes.opened(document.hidden);
+}
+
 // ---------- checking ----------
 const flow = createFlow({
   ...env,
   now,
   onServer: (info) => setState((st) => (JSON.stringify(info) === JSON.stringify(st.info) ? null : { info })),
   onCheck(on) {
+    notes.check(on, state.info.left);
     const key = JSON.stringify(on);
     if (key === lastOn) return; // the same as a second ago
     lastOn = key;
@@ -610,6 +628,7 @@ function start(check, more = {}) {
   lastOn = '';
   setState((st) => ({ ...more, ...begin({ ...st, ...more }, { ...check, openRouter }), hold }), () => { toEnd(); reveal(); });
   const input = { text: check.text, rules: check.rules, noSave: check.noSave };
+  notes.started({ openRouter, text: check.text, rules: check.rules.length, noSave: check.noSave, example: EXAMPLE_TEXTS.includes(check.text.trim()) });
   if (openRouter) flow.withOpenRouter(input); else flow.check(input);
 }
 
@@ -646,7 +665,7 @@ function run(line) {
   if (c.name === 'clear') { setState({ ...base, rows: [] }, typeAgain); return; }
   if (c.name === 'help') return show({ rows: log(st, cmd, HELP.map(([a, b]) => row(b, { kind: 'help', name: a, pad: 2 }))) });
   if (c.name === 'curl') return show({ rows: log(st, cmd, [row(CURL, { kind: 'code' }), row('', { kind: 'copy' })]) });
-  if (c.name === 'example') { flow.cancel(); return show(example(st, c.key, cmd)); }
+  if (c.name === 'example') { flow.cancel(); notes.example(CLI_NAME[c.key]); return show(example(st, c.key, cmd)); }
   // Our server is down. Nothing is sent before the visitor has said that it may go to OpenRouter.
   if (st.info.server === 'down' && (!c.openRouter || !checkAction(st.info))) {
     const next = { ...st, noSave: c.noSave };
@@ -659,6 +678,7 @@ function run(line) {
 function pick(k) {
   if (isBusy(state)) return;
   flow.cancel();
+  notes.example(CLI_NAME[k]);
   setState((st) => example(st, k, 'example ' + CLI_NAME[k]), () => reveal());
 }
 
@@ -677,6 +697,7 @@ function removeRule(i) {
 let copiedTimer = 0;
 function copy() {
   const done = () => {
+    notes.copied();
     clearTimeout(copiedTimer);
     setState({ copied: true });
     copiedTimer = setTimeout(() => setState({ copied: false }), 2000);
@@ -1014,12 +1035,21 @@ window.addEventListener('scroll', look, { passive: true });
 window.addEventListener('resize', () => { resized(); look(); });
 still.addEventListener('change', () => pencil(true));
 if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { measure(); fitInput(); pencil(true); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) flow.hidden(); else flow.shown(); });
-window.addEventListener('pagehide', () => flow.pageLeaves());
-window.addEventListener('pageshow', (e) => { if (e.persisted) flow.shown(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { flow.hidden(); notes.hidden(); } else { flow.shown(); notes.shown(); }
+});
+window.addEventListener('pagehide', () => { flow.pageLeaves(); notes.closed(); });
+window.addEventListener('pageshow', (e) => { if (e.persisted) { flow.shown(); notes.shown(); } });
+$('count-again').addEventListener('click', countAgain);
 
 render();
 afterUpdate();
+uncounted.hidden = !counting.off();
+// Read now: the address can change before the visit starts. Chrome can load a page before anybody opens it; that is
+// not a visit yet.
+const from = arrivedFrom(document.referrer, window.location);
+if (document.prerendering) document.addEventListener('prerenderingchange', () => notes.opened(document.hidden, from), { once: true });
+else notes.opened(document.hidden, from);
 // From the text pages: "form on the main page".
 if (window.location.hash === '#feedback') toForm();
 flow.askStatus();

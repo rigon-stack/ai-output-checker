@@ -1,6 +1,7 @@
 // Feedback and the daily cleanup, in a schema of their own. Resend is always faked.
 import { after, afterEach, before, beforeEach, mock, test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { inspect } from "node:util";
@@ -269,6 +270,13 @@ test("cleanup: 89 days stays, 91 days goes, in all three tables, in batches; onl
   await oldRows();
   cleanupSettings.budgetMs = -1;
   assert.deepEqual([(await cron()).status, (await left()).length], [200, 13]);
+});
+
+// With "crons" next to it the cleanup would run twice. The default method is POST, which this route doesn't answer.
+test("vercel.json has exactly one schedule, the cleanup, with GET, and no crons", () => {
+  const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  assert.ok(!("crons" in config));
+  assert.deepEqual(config.schedules, { cleanup: { schedule: "0 3 * * *", path: "/cron/cleanup", requestMethod: "GET" } });
 });
 
 test("cleanup: a wrong, missing or short secret is 401 and deletes nothing", async () => {

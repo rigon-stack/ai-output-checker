@@ -1,4 +1,4 @@
-// The daily cleanup, called by Vercel's cron: deletes everything older than 90 days, and sends the notices that are
+// The daily cleanup, called by a Vercel schedule: deletes everything older than 90 days, and sends the notices that are
 // still waiting. Vercel doesn't repeat a failed run and can start the same one twice, so every step can run again:
 // a missed day is caught up by the next run. It answers and logs only numbers.
 import { createHash, timingSafeEqual } from "node:crypto";

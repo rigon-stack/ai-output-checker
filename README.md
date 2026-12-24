@@ -175,7 +175,7 @@ No key needed. Body `{ "message", "topic", "email" }`; only `message` is require
 
 ### `GET /cron/cleanup`
 
-Called once a day by Vercel (`crons` in `vercel.json`, between 03:00 and 03:59 UTC on the free plan) with `Authorization: Bearer <CRON_SECRET>`. Without the right secret, or when `CRON_SECRET` isn't set or is shorter than 16 characters: `401`, and nothing happens.
+Called once a day by Vercel (`schedules` in `vercel.json`; on the free plan it starts within 15 minutes after 03:00 UTC) with `Authorization: Bearer <CRON_SECRET>`. Without the right secret, or when `CRON_SECRET` isn't set or is shorter than 16 characters: `401`, and nothing happens.
 
 - Deletes whole rows older than 90 days from `checks`, `quarantine` and `feedback`, in batches of 1,000. After 200 s it stops, and the next run does the rest. It also deletes old speed-limit windows.
 - Sends one notice for all messages still without one, and one if the database is bigger than 700 MB (Neon's free plan ends at 1 GB). Two runs at the same moment never send the same notice twice.
@@ -298,7 +298,7 @@ Set these in the Vercel project's environment variables:
 | `DAILY_CHECK_LIMIT` | Optional, default 50 |
 | `GATE_URL` | Our own server's HTTPS address (Tailscale Funnel), like `https://name.example.ts.net` |
 | `GATE_SECRET` | The secret the gate was started with |
-| `CRON_SECRET` | At least 16 random characters, for the daily cleanup. Vercel fixes it when it builds: set it before the deploy, and deploy again after changing it |
+| `CRON_SECRET` | At least 16 random characters, for the daily cleanup. Vercel fixes it when it builds: set it before the deploy, and deploy again after changing it. Production only: Vercel's docs say schedules can run on Preview deployments too, and without the secret those runs are a `401` |
 | `RESEND_API_KEY` | Optional: a [Resend](https://resend.com) key for the notices |
 | `FEEDBACK_TO` | Optional: where the notices go. It must be the address of the Resend account, because the sender `onboarding@resend.dev` reaches no other |
 

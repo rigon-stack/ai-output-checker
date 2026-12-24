@@ -277,7 +277,7 @@ app.post("/web/feedback", noStore, parseJson, async (req, res) => {
   if (notify) waitUntil(notify());
 });
 
-// Once a day, called by Vercel (crons in vercel.json). Nothing happens without the right secret.
+// Once a day, called by Vercel (schedules in vercel.json). Nothing happens without the right secret.
 app.get("/cron/cleanup", noStore, async (req, res) => {
   if (!cronAllowed(req.headers.authorization)) {
     res.status(401).json({ error: "unauthorized" });

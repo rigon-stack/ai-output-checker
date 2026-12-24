@@ -18,16 +18,17 @@ Try it: https://ai-output-checker.vercel.app (no key needed)
 - They go to OpenRouter only when the caller asks for the backup: `provider: "openrouter"` on the web, `allow_backup: true` on the API.
 - The page promises that OpenRouter "doesn't train on your text". That depends on the OpenRouter account's privacy settings: all data training is off there, and it must stay off.
 - Every text, its rules and the result are saved in our database, whichever server checked it, unless the caller sends `save_text: false`. See [What is saved, and for how long](#what-is-saved-and-for-how-long).
-- The visitor's IP address is never stored. The limits store an HMAC of it (see [Speed limit](#speed-limit)).
+- The visitor's IP address is never stored. The limits store an HMAC of it (see [Speed limit](#speed-limit)), and the visit count sends PostHog another one that changes every day.
+- Visits are counted through our own server, without PostHog's script and without cookies. A note never has a text, a rule or a reason (see [Counting visits](#counting-visits)).
 - The app and the gate never log a text, its rules, the words or the reasons, a feedback message, an email, a secret or the gate's address. Of a database error only the message and the code are logged. OpenRouter's replies are never logged either.
 
 ## Web page
 
-[ai-output-checker.vercel.app](https://ai-output-checker.vercel.app/) is a site for trying the checker without a key: a form (Normal) and a small command line (CLI), in light and dark, with a [privacy page](https://ai-output-checker.vercel.app/privacy) and [terms](https://ai-output-checker.vercel.app/terms). It is plain HTML, CSS and JavaScript in `public/`, with no build step, and uses the [web routes](#web-routes), `GET /web/status` and `POST /web/feedback`.
+[ai-output-checker.vercel.app](https://ai-output-checker.vercel.app/) is a site for trying the checker without a key: a form (Normal) and a small command line (CLI), in light and dark, with a [privacy page](https://ai-output-checker.vercel.app/privacy) and [terms](https://ai-output-checker.vercel.app/terms). It is plain HTML, CSS and JavaScript in `public/`, with no build step, and uses the [web routes](#web-routes), `GET /web/status`, `POST /web/feedback` and `POST /web/notes`.
 
 - Checks run on our own server. While a check waits, the page shows its real place in line; pass or flag comes first, then the exact words and the reasons.
 - The page sends a text to OpenRouter only after a click on a button that names OpenRouter (or `--openrouter` in the CLI), and says before that click that OpenRouter may store it.
-- `public/flow.js` turns every answer into what the page shows. It has no DOM code, so `tests/flow.test.ts` can test all of it. `public/cli.js` reads the commands, and `public/app.js` draws both views.
+- `public/flow.js` turns every answer into what the page shows. It has no DOM code, so `tests/flow.test.ts` can test all of it. `public/cli.js` reads the commands, `public/notes.js` decides which [notes about a visit](#counting-visits) are sent, and `public/app.js` draws both views.
 - On Vercel, `/`, `/privacy` and `/terms` are answered by the app, and the other files come from the CDN. The security headers and the Content Security Policy are in `vercel.json`; away from Vercel the app adds the same ones itself.
 
 Locally, `npm run dev` serves it at http://localhost:3000. The fonts (Courier Prime, Libre Franklin) are in `public/fonts/` with their licenses.
@@ -173,6 +174,16 @@ No key needed. Body `{ "message", "topic", "email" }`; only `message` is require
 - After the answer, a notice goes to `FEEDBACK_TO` through [Resend](https://resend.com), waiting at most 5 s. It has only the topic, never the message or the visitor's email. If it fails, the message is still saved. After 20 messages in a day there are no more single notices; the daily cleanup sends one for all that are still without one.
 - To read the messages, look in the `feedback` table.
 
+### `POST /web/notes`
+
+No key needed. One note about a visit, from the main page (see [Counting visits](#counting-visits) for all of them). The body is at most 2 KB: `note` (the name), `view` (`normal` or `cli`), `visit`, and exactly the fields of that note.
+
+- `page_opened` has no `visit`. It answers `200 { "visit": "<UUIDv7>" }`, also when nothing is counted, and every later note carries that id. The server makes it, because a visitor's clock can be wrong and PostHog ignores a session whose id is newer than its events.
+- Any other valid note: `204`. PostHog gets it after the answer, waiting at most 5 s, so PostHog being slow or down never reaches a visitor. A failure is logged with only the status, `timeout` or `network error`.
+- Anything else is `400 { "error": "invalid_note" }`: an unknown name or field, a missing field, a wrong value, broken JSON, a body that is too big, or a visit id that isn't a UUIDv7, is from the future (more than a minute) or is older than 23 hours.
+- More than 60 notes a minute from one visitor: `204`, and nothing is sent. This is counted in memory, for each copy of the app, never in the database.
+- Known bots get normal answers, and nothing is sent.
+
 ### `GET /cron/cleanup`
 
 Called once a day by Vercel (`schedules` in `vercel.json`; on the free plan it starts within 15 minutes after 03:00 UTC) with `Authorization: Bearer <CRON_SECRET>`. Without the right secret, or when `CRON_SECRET` isn't set or is shorter than 16 characters: `401`, and nothing happens.
@@ -204,6 +215,29 @@ Any other route returns a JSON 404.
 - **OpenRouter:** a backup check still sends the text there, also with `save_text: false`, and its free models may keep it.
 - **Deleted after 90 days:** texts, rules, results and feedback. The cleanup runs once a day, so it can take a day longer, and Neon's free plan can restore deleted data for another 6 hours.
 - **The IP address is never saved**, but a keyed fingerprint of it is, for the limits. It normally goes after about 2 hours, at the latest with the daily cleanup.
+
+## Counting visits
+
+The main page sends short notes to [`POST /web/notes`](#post-webnotes). The server checks each one against a fixed list, builds the event itself and sends it to [PostHog](https://posthog.com) (servers in the EU). `/privacy` and `/terms` send nothing.
+
+| Note | When | Fields |
+|---|---|---|
+| `page_opened` (PostHog: `$pageview`) | The page opens, or comes back after more than 30 minutes in the background | Optional: `referrer` (only the host), `utm_source`, `utm_medium`, `utm_campaign`. A bad value is left out |
+| `page_left` (PostHog: `$pageleave`) | Each time the page is hidden, at most 10 times a visit | `seconds` the page was visible in this visit so far, so the last one has the whole time |
+| `example_opened` | A visitor picks an example | `example`: `healthcare`, `support`, `product` |
+| `check_started` | A check starts, also from a retry button | `provider`: `own`, `openrouter`; `rules`: 1 to 8; `length`: `short` (up to 280 characters), `medium` (up to 1,000), `long`; `text_from`: `own`, `example`; `save_text` |
+| `check_finished` | Pass or flag, or an error | `result`: `pass`, `flag`, `error`; `provider`; `text_from`; `seconds`; `line_seconds`; `problem` (only with `error`): `stopped`, `too_long`, `openrouter_failed`, `offline`, `ours` |
+| `check_blocked` | The check couldn't start | `reason`: `too_many_checks`, `already_running`, `busy`, `server_down`, `backup_used_up` |
+| `check_left` | The visitor left before the answer | `how`: `button`, `closed`, `lost_place`; `during`: `line`, `checking`; `seconds` |
+| `code_copied` | The curl command was really copied | |
+
+A started check has at most one ending: `check_finished`, `check_blocked` or `check_left`. What happens to the reasons after pass or flag sends nothing. The names and fields are in `src/notes.ts`; when they are sent is in `public/notes.js`.
+
+- **Never sent, logged or stored:** the text, the rules, the reasons, the marked words, what is typed in the CLI, feedback messages, emails, IP addresses, full user agents and full referrer addresses.
+- **Added by the server:** the time, the country (from Vercel), the type of device, and the names of the browser and the system without versions.
+- **One visitor a day:** the visitor is an HMAC of the day, the address and the user agent, with a key derived from `GATE_SECRET` under a label of its own. The day is the one the visit began on (UTC). Without `GATE_SECRET` nothing is sent.
+- **Not being counted:** open `/?count=off`. That browser then sends no notes at all, and the footer says so. `/?count=on` or the button in the footer switches it back on. It is kept in `localStorage` as `aoc-count`; the visit id itself is only in memory, and there are no cookies.
+- **Off without `POSTHOG_KEY`,** so local runs, CI and Preview deployments never count.
 
 ## How it behaves
 
@@ -301,6 +335,7 @@ Set these in the Vercel project's environment variables:
 | `CRON_SECRET` | At least 16 random characters, for the daily cleanup. Vercel fixes it when it builds: set it before the deploy, and deploy again after changing it. Production only: Vercel's docs say schedules can run on Preview deployments too, and without the secret those runs are a `401` |
 | `RESEND_API_KEY` | Optional: a [Resend](https://resend.com) key for the notices |
 | `FEEDBACK_TO` | Optional: where the notices go. It must be the address of the Resend account, because the sender `onboarding@resend.dev` reaches no other |
+| `POSTHOG_KEY` | Optional: the PostHog project key, for [counting visits](#counting-visits). Set it for **Production only**, and before the deploy: a deployment keeps the variables it was built with |
 
 Without `GATE_URL` or `GATE_SECRET`, or with a `GATE_URL` that isn't https, the app still starts and treats our server as down (logged once, without the values).
 
@@ -317,7 +352,7 @@ unset DIRECT_URL
 
 ## Environment variables
 
-`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `DATABASE_URL`, `PORT`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `DAILY_CHECK_LIMIT`, `GATE_URL`, `GATE_SECRET`, `CRON_SECRET`, `RESEND_API_KEY`, `FEEDBACK_TO`. The gate's own variables are in [gate/README.md](gate/README.md).
+`POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT`, `DATABASE_URL`, `PORT`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `DAILY_CHECK_LIMIT`, `GATE_URL`, `GATE_SECRET`, `CRON_SECRET`, `RESEND_API_KEY`, `FEEDBACK_TO`, `POSTHOG_KEY` (Production only). The gate's own variables are in [gate/README.md](gate/README.md).
 
 ## Stack
 

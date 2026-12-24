@@ -112,6 +112,16 @@ test("vercel.json sends every page the same Content Security Policy, with and wi
   const pages = headers.filter((h) => h.source !== "/(.*)");
   assert.deepEqual(pages.map((h) => h.source).sort(), ["/", "/index.html", "/privacy", "/privacy.html", "/terms", "/terms.html"]);
   assert.equal(new Set(pages.map((h) => JSON.stringify(h.headers))).size, 1);
+  // Word for word: counting visits goes through our own server, so nothing had to be allowed for it.
+  assert.deepEqual(pages[0]!.headers, [{ key: "Content-Security-Policy", value: "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" }]);
+});
+
+test("not being counted: the link on the privacy page, and the quiet line in the footer, hidden until it is needed", async () => {
+  assert.ok((await readFile(new URL("privacy.html", PUBLIC), "utf8")).includes('<a href="/?count=off">Open this link</a>'));
+  const footer = /<footer.*<\/footer>/s.exec(await readFile(new URL("index.html", PUBLIC), "utf8"))![0];
+  assert.match(footer, /<p id="uncounted"[^>]* hidden>Visits from this browser aren't counted\. <button type="button" id="count-again">Count them again<\/button><\/p>/);
+  // Only the main page sends notes.
+  for (const file of ["text-page.js", "theme-buttons.js", "theme.js"]) assert.doesNotMatch(await readFile(new URL(file, PUBLIC), "utf8"), /notes/, file);
 });
 
 test("the page counts with the same limits as the API", async () => {
@@ -174,9 +184,10 @@ test("public/ holds no API key: the only key-like text is YOUR_API_KEY", async (
     assert.doesNotMatch(text, /aoc_[A-Za-z0-9_-]{8,}/, `${file} contains something like a real key`);
     assert.doesNotMatch(text, /Bearer (?!YOUR_API_KEY)/, `${file} sends a bearer token`);
     assert.doesNotMatch(text, /postgres(ql)?:\/\//, `${file} contains a connection string`);
+    assert.doesNotMatch(text, /posthog\.com|ph[cx]_/i, `${file} contains an address or a key of PostHog`);
   }
-  // The page stores only the theme and the view.
+  // The page stores only the theme, the view, and that this browser isn't counted.
   const js = (await Promise.all(files.filter((f) => f.endsWith(".js")).map((f) => readFile(new URL(f, PUBLIC), "utf8")))).join("\n");
   const stored = [...js.matchAll(/(?:storage\.set|setItem)\('([^']+)'/g)].map((m) => m[1]);
-  assert.deepEqual([...new Set(stored)].sort(), ["aoc-theme", "aoc-view"]);
+  assert.deepEqual([...new Set(stored)].sort(), ["aoc-count", "aoc-theme", "aoc-view"]);
 });

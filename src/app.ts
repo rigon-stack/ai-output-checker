@@ -11,6 +11,7 @@ import { sendFeedback } from "./feedback.js";
 import { serverStatus } from "./gate.js";
 import { MAX_BODY_SIZE, readFlag, validateCheckRequest, type CheckInput } from "./limits.js";
 import { describeError, describeUnexpected } from "./log.js";
+import { invalidNote, MAX_NOTE_SIZE, takeNote, type NoteAnswer } from "./notes.js";
 import { emptySlots, runForApi } from "./own-checks.js";
 import { checksLeft, nextResetAt, reserveCheck, type ReachedLimit } from "./reservations.js";
 import { vercelHeaders } from "./vercel-headers.js";
@@ -268,6 +269,21 @@ const noStore: RequestHandler = (req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 };
+
+// The page's notes about a visit (src/notes.ts). PostHog gets them after the answer, like the notice below.
+function sendNote(res: Response, { status, body, deliver }: NoteAnswer): void {
+  res.status(status);
+  if (body) res.json(body);
+  else res.end();
+  if (deliver) waitUntil(deliver());
+}
+const noteHandler: RequestHandler = (req, res) => sendNote(res, takeNote(req));
+// A body that is too big or isn't JSON gets the same answer as any other wrong note, and nothing of it is repeated.
+const noteErrorHandler: ErrorRequestHandler = (err, req, res, next) => {
+  if (res.headersSent || !(err?.status >= 400 && err.status < 500)) next(err);
+  else sendNote(res, invalidNote());
+};
+app.post("/web/notes", noStore, express.json({ limit: MAX_NOTE_SIZE }), noteHandler, noteErrorHandler);
 
 // Feedback from the web page. The notice to us goes out after the answer, so the visitor never waits for it; waitUntil
 // keeps the function on Vercel alive until it is done.

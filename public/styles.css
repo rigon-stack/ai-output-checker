@@ -279,6 +279,8 @@ input.fb{height:52px;padding:0 16px}
 .foot{border-top:1px solid var(--line)}
 .foot-nav{padding-top:16px;padding-bottom:24px;display:flex;flex-wrap:wrap;gap:0 28px;font-size:16px}
 .foot-nav a{display:inline-flex;align-items:center;min-height:44px;text-underline-offset:4px}
+.uncounted{display:flex;flex-wrap:wrap;align-items:center;gap:0 10px;margin-top:-16px;padding-bottom:24px;font-size:16px;line-height:1.5;color:var(--quiet)}
+.uncounted button{min-height:44px;padding:0;border:0;background:transparent;font-family:inherit;font-size:inherit;color:var(--blue);text-decoration:underline;text-underline-offset:4px;cursor:pointer}
 
 /* ---------- Privacy and terms ---------- */
 .text-page{box-sizing:border-box;max-width:1320px;margin:0 auto;padding:var(--top) var(--pad) 40px}
